@@ -26,14 +26,18 @@ DIGITS_RE = re.compile(r"[0-9]+\Z")
 
 
 class AnalysisError(Exception):
-    def __init__(self, phase: str, line: int, message: str):
+    def __init__(self, phase: str, line: int, message: str, column: int = 1):
         super().__init__(message)
         self.phase = phase
         self.line = line
+        self.column = column
         self.message = message
+        self.grammars: list[str] = []
+        self.parser_output: Optional[dict[str, object]] = None
+        self.semantics_output: Optional[dict[str, object]] = None
 
     def __str__(self) -> str:
-        return f"{self.phase} error at line {self.line}: {self.message}"
+        return f"{self.phase} error at line {self.line}, column {self.column}: {self.message}"
 
 
 @dataclass(frozen=True)
@@ -85,7 +89,7 @@ def lex(source: str) -> list[Token]:
             start_line, start_column = line, column
             end = source.find("*/", i + 2)
             if end < 0:
-                raise AnalysisError("Syntax", start_line, "unterminated block comment")
+                raise AnalysisError("Syntax", start_line, "unterminated block comment", start_column)
             text = source[i:end + 2]
             advance(text)
             i = end + 2
@@ -95,16 +99,16 @@ def lex(source: str) -> list[Token]:
             i += 1
             while i < len(source) and source[i] != '"':
                 if source[i] in "\r\n":
-                    raise AnalysisError("Syntax", start_line, "string literal cannot contain a line break")
+                    raise AnalysisError("Syntax", start_line, "string literal cannot contain a line break", start_column)
                 i += 1
             if i >= len(source):
-                raise AnalysisError("Syntax", start_line, "unterminated string literal")
+                raise AnalysisError("Syntax", start_line, "unterminated string literal", start_column)
             i += 1
             text = source[start:i]
             allowed_symbols = set(".+-*/%^<>=!&|(){}[];:,\"_")
             for character in text[1:-1]:
                 if not (character.isascii() and (character.isalnum() or character in " \t" or character in allowed_symbols)):
-                    raise AnalysisError("Syntax", start_line, f"invalid character {character!r} in string literal")
+                    raise AnalysisError("Syntax", start_line, f"invalid character {character!r} in string literal", start_column)
             tokens.append(Token("STRING", text, start_line, start_column, start, i))
             advance(text)
             continue
@@ -140,7 +144,7 @@ def lex(source: str) -> list[Token]:
             tokens.append(Token("SYMBOL", ch, start_line, start_column, start, i))
             advance(ch)
             continue
-        raise AnalysisError("Syntax", line, f"unexpected character {ch!r}")
+        raise AnalysisError("Syntax", line, f"unexpected character {ch!r}", column)
 
     tokens.append(Token("EOF", "<end of input>", line, column, len(source), len(source)))
     return tokens
@@ -166,6 +170,8 @@ class Parser:
         self.tokens = tokens
         self.source = source
         self.pos = 0
+        self.productions: list[str] = []
+        self.program = Node("program", 1)
 
     @property
     def token(self) -> Token:
@@ -173,7 +179,7 @@ class Parser:
 
     def fail(self, message: str, token: Optional[Token] = None) -> None:
         t = token or self.token
-        raise AnalysisError("Syntax", t.line, message)
+        raise AnalysisError("Syntax", t.line, message, t.column)
 
     def at(self, text: str) -> bool:
         return self.token.text == text
@@ -200,13 +206,14 @@ class Parser:
         return result
 
     def parse(self) -> Node:
-        items = []
+        self.productions.append("Program ::= { FunctionDeclaration | Statement }")
+        self.program = Node("program", 1)
         while self.token.kind != "EOF":
             if self.at("fn"):
-                items.append(self.function())
+                self.program.children.append(self.function())
             else:
-                items.append(self.statement())
-        return Node("program", 1, children=items)
+                self.program.children.append(self.statement())
+        return self.program
 
     def annotation(self) -> dict[str, object]:
         token = self.token
@@ -229,6 +236,16 @@ class Parser:
         mutable = self.match("let") is not None
         if not mutable:
             self.take("const")
+        self.productions.append(
+            "DeclarationStatement ::= Declaration ';'"
+            if semicolon
+            else "ForInitialization ::= VariableDeclaration"
+        )
+        self.productions.append(
+            "VariableDeclaration ::= 'let' Identifier [ ':' Annotation ] [ '=' Initializer ]"
+            if mutable
+            else "ConstantDeclaration ::= 'const' Identifier ':' Annotation '=' Initializer"
+        )
         name = self.identifier("binding name")
         annotation = self.annotation() if self.match(":") else None
         initializer = None
@@ -252,6 +269,9 @@ class Parser:
         return Node("input", start.line)
 
     def function(self) -> Node:
+        self.productions.append(
+            "FunctionDeclaration ::= 'fn' Identifier '(' Parameters ')' [ ':' Annotation ] Block"
+        )
         start = self.take("fn")
         name = self.identifier("function name")
         self.take("(")
@@ -274,6 +294,7 @@ class Parser:
         })
 
     def block(self) -> Node:
+        self.productions.append("Block ::= '{' { Statement } '}'")
         start = self.take("{")
         statements = []
         while not self.at("}") and self.token.kind != "EOF":
@@ -288,6 +309,7 @@ class Parser:
         if self.at("let") or self.at("const"):
             return self.declaration()
         if self.at("print"):
+            self.productions.append("Statement ::= 'print' '(' Expression { ',' Expression } ')' ';'")
             start = self.take("print")
             self.take("(")
             args = [self.expression()]
@@ -297,6 +319,7 @@ class Parser:
             self.take(";")
             return Node("print", start.line, children=args)
         if self.at("assert"):
+            self.productions.append("Statement ::= 'assert' Expression ';'")
             start = self.take("assert")
             expr = self.expression()
             self.take(";")
@@ -308,11 +331,13 @@ class Parser:
         if self.at("for"):
             return self.for_statement()
         if self.at("break") or self.at("continue"):
+            self.productions.append("Statement ::= ('break' | 'continue') ';'")
             start = self.token
             self.pos += 1
             self.take(";")
             return Node(start.text, start.line)
         if self.at("return"):
+            self.productions.append("Statement ::= 'return' [ Expression ] ';'")
             start = self.take("return")
             expr = None if self.at(";") else self.expression()
             self.take(";")
@@ -333,6 +358,7 @@ class Parser:
         raise AssertionError
 
     def assignment(self, semicolon: bool) -> Node:
+        self.productions.append("AssignmentStatement ::= Identifier AssignmentOperator Expression ';'")
         name = self.identifier("assignment target")
         op = self.token
         if op.text not in ("=", "+=", "-=", "*=", "/="):
@@ -350,6 +376,7 @@ class Parser:
         return self.assignment(True)
 
     def if_statement(self) -> Node:
+        self.productions.append("IfStatement ::= 'if' '(' Expression ')' [ 'then' ] Block [ 'else' ( IfStatement | Block ) ]")
         start = self.take("if")
         self.take("(")
         condition = self.expression()
@@ -365,6 +392,7 @@ class Parser:
         return Node("if", start.line, children=branches)
 
     def while_statement(self) -> Node:
+        self.productions.append("WhileStatement ::= 'while' '(' Expression ')' [ 'do' ] Block")
         start = self.take("while")
         self.take("(")
         condition = self.expression()
@@ -373,6 +401,7 @@ class Parser:
         return Node("while", start.line, children=[condition, self.block()])
 
     def for_statement(self) -> Node:
+        self.productions.append("ForStatement ::= 'for' '(' ForInitialization ';' Expression ';' Update ')' [ 'do' ] Block")
         start = self.take("for")
         self.take("(")
         if not self.at("let") and not self.at("const"):
@@ -420,6 +449,7 @@ class Parser:
         raise AssertionError
 
     def expression(self) -> Node:
+        self.productions.append("Expression ::= LogicalOr")
         return self.logical_or()
 
     def logical_or(self) -> Node:
@@ -722,13 +752,49 @@ class SemanticAnalyzer:
             raise AnalysisError("Semantic", syntax.line, "normalized unit dimension exponent must be between -32 and 32")
         return UnitRep(tuple(dims), scale)
 
-    def analyze(self) -> None:
+    def analyze(self) -> dict[str, object]:
         self._collect_functions()
         for node in self.program.children:
             if node.kind != "function":
                 self.statement(node, self.global_scope)
         for node in self.function_nodes:
             self._function(node)
+        return self.output()
+
+    def output(self) -> dict[str, object]:
+        symbols = [
+            {
+                "name": binding.name,
+                "kind": "variable" if binding.mutable else "constant",
+                "type": self.describe(binding.info) if binding.info else self.describe_constraint(binding.constraint),
+                "initialized": binding.initialized,
+                "line": binding.line,
+            }
+            for binding in self.global_scope.values.values()
+        ]
+        functions = [
+            {
+                "name": function.name,
+                "kind": "function",
+                "parameters": [
+                    {"name": name, "type": self.describe_constraint(constraint)}
+                    for name, constraint, _line in function.params
+                ],
+                "returnType": self.describe_constraint(function.result),
+                "line": function.line,
+            }
+            for function in self.functions.values()
+        ]
+        return {"symbols": symbols, "functions": functions}
+
+    def describe_constraint(self, constraint: Optional[Constraint]) -> str:
+        if constraint is None:
+            return "inferred"
+        if constraint.kind == "unit" and constraint.unit is not None:
+            return f"unit quantity (dimension {constraint.unit.dims}, scale {constraint.unit.scale})"
+        if constraint.kind == "dimension" and constraint.dims is not None:
+            return f"{constraint.name} quantity (dimension {constraint.dims})"
+        return constraint.name
 
     def _collect_functions(self) -> None:
         for node in self.program.children:
@@ -1220,10 +1286,77 @@ class SemanticAnalyzer:
         return info.kind
 
 
-def analyze_source(source: str) -> None:
+@dataclass(frozen=True)
+class AnalysisResult:
+    grammars: list[str]
+    parser_output: dict[str, object]
+    semantics_output: dict[str, object]
+
+
+def _output_value(value: object) -> object:
+    if isinstance(value, Node):
+        return _node_output(value)
+    if isinstance(value, UnitSyntax):
+        return {"factors": value.factors, "line": value.line}
+    if isinstance(value, Fraction):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _output_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_output_value(item) for item in value]
+    return value
+
+
+def _node_output(node: Node) -> dict[str, object]:
+    result: dict[str, object] = {"kind": node.kind, "line": node.line}
+    if node.value is not None:
+        result["value"] = _output_value(node.value)
+    if node.extra:
+        result["details"] = {
+            key: value
+            for key, value in node.extra.items()
+            if value is not None
+        }
+        result["details"] = _output_value(result["details"])  # type: ignore[arg-type]
+    if node.children:
+        result["children"] = [_node_output(child) for child in node.children]
+    return result
+
+
+def analyze_source(source: str) -> AnalysisResult:
     tokens = lex(source)
-    program = Parser(tokens, source).parse()
-    SemanticAnalyzer(program).analyze()
+    parser = Parser(tokens, source)
+    analyzer: Optional[SemanticAnalyzer] = None
+    parser_output: Optional[dict[str, object]] = None
+    try:
+        program = parser.parse()
+        parser_output = {"status": "passed", "tree": _node_output(program)}
+        analyzer = SemanticAnalyzer(program)
+        semantics_output = {"status": "passed", **analyzer.analyze()}
+    except AnalysisError as error:
+        error.grammars = parser.productions
+        error.parser_output = parser_output or {
+            "status": "failed", "tree": _node_output(parser.program)
+        }
+        error.semantics_output = (
+            {"status": "blocked", "reason": "Syntax analysis failed"}
+            if error.phase == "Syntax"
+            else {
+                "status": "failed",
+                **(analyzer.output() if analyzer else {"symbols": [], "functions": []}),
+                "error": {
+                    "message": error.message,
+                    "line": error.line,
+                    "column": error.column,
+                },
+            }
+        )
+        raise
+    return AnalysisResult(
+        grammars=parser.productions,
+        parser_output=parser_output,
+        semantics_output=semantics_output,
+    )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

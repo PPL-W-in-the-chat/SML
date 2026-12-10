@@ -38,6 +38,35 @@ function StarIcon() {
   )
 }
 
+type Screen = "lexer" | "parser" | "semantics"
+
+function AnalyzerTabs({
+  screen,
+  onChange,
+  disabled,
+}: {
+  screen: Screen
+  onChange: (screen: Screen) => void
+  disabled?: boolean
+}) {
+  return (
+    <nav className="analyzer-tabs" role="tablist" aria-label="SML analyzers">
+      {(["lexer", "parser", "semantics"] as const).map((tab) => (
+        <button
+          key={tab}
+          type="button"
+          role="tab"
+          aria-selected={screen === tab}
+          disabled={disabled}
+          onClick={() => onChange(tab)}
+        >
+          {tab === "lexer" ? "Lexer" : tab === "parser" ? "Parser" : "Semantics"}
+        </button>
+      ))}
+    </nav>
+  )
+}
+
 function Lights() {
   const colors = ["#FFC20E", "#FFFFFF", "#3DBB6E", "#FF5A5F"]
   return (
@@ -58,18 +87,64 @@ function Lights() {
   )
 }
 
-type ParseResponse =
-  | { success: true; error: null }
-  | { success: false; error: { phase: string; line: number; message: string } }
+type AnalyzerOutput = {
+  status: "passed" | "failed" | "blocked"
+  [key: string]: unknown
+}
 
-function ParserScreen({ onBack }: { onBack: () => void }) {
-  const [source, setSource] = useState(sampleCode)
+type ParseResponse =
+  | { success: true; error: null; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
+  | { success: false; error: { phase: string; line: number; column: number; endColumn: number; message: string; cause: string; suggestion: string; sourceLine: string }; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
+
+function OutputPanel({ output, label }: { output: AnalyzerOutput | undefined; label: string }) {
+  if (!output) {
+    return <div className="empty-state"><h3>No {label.toLowerCase()} yet</h3><p>Analyze the source to see this output.</p></div>
+  }
+  return (
+    <div className="analysis-output" role="tabpanel" aria-label={label}>
+      <div className={`output-status output-${output.status}`}>{label} {output.status}</div>
+      <pre>{JSON.stringify(output, null, 2)}</pre>
+    </div>
+  )
+}
+
+type ParseError = Extract<ParseResponse, { success: false }>["error"]
+
+function DiagnosticPanel({ error }: { error: ParseError }) {
+  const marker = `${" ".repeat(Math.max(0, error.column - 1))}^${"~".repeat(Math.max(0, Math.min(24, error.endColumn - error.column - 1)))}`
+  return (
+    <>
+      <div className="diagnostic-badge">{error.phase} error</div>
+      <h3>Line {error.line}, Column {error.column}</h3>
+      {error.sourceLine && (
+        <pre className="source-diagnostic" aria-label={`Error on line ${error.line}`}>
+          <code>{error.sourceLine}</code>
+          <code className="diagnostic-caret">{marker}</code>
+        </pre>
+      )}
+      <p className="diagnostic-cause"><strong>Cause:</strong> {error.cause}</p>
+      <p className="diagnostic-message">{error.message}</p>
+      <p className="diagnostic-suggestion"><strong>How to fix:</strong> {error.suggestion}</p>
+    </>
+  )
+}
+
+function ParserScreen({
+  onNavigate,
+  source,
+  onSourceChange,
+}: {
+  onNavigate: (screen: Screen) => void
+  source: string
+  onSourceChange: (source: string) => void
+}) {
   const [result, setResult] = useState<ParseResponse | null>(null)
+  const [parserView, setParserView] = useState<"diagnostics" | "parser" | "grammars">("diagnostics")
   const [busy, setBusy] = useState(false)
   const [requestError, setRequestError] = useState("")
 
   function editSource(value: string) {
-    setSource(value)
+    onSourceChange(value)
     setResult(null)
     setRequestError("")
   }
@@ -103,7 +178,7 @@ function ParserScreen({ onBack }: { onBack: () => void }) {
           <div><h1>SML Parser</h1><p>Standard Measurement Language · Merry Christmas</p></div>
         </div>
         <div className="header-actions">
-          <button className="sample-button" type="button" onClick={onBack} disabled={busy}>Lexer</button>
+          <AnalyzerTabs screen="parser" onChange={onNavigate} disabled={busy} />
           <button className="sample-button" type="button" onClick={() => editSource(sampleCode)} disabled={busy}>Load sample</button>
           <button className="analyze-button" type="button" onClick={() => void analyzeParser()} disabled={busy}>{busy ? "Analyzing…" : "Analyze"}</button>
         </div>
@@ -131,17 +206,155 @@ function ParserScreen({ onBack }: { onBack: () => void }) {
         <section className="results-column" aria-label="Parser results" aria-busy={busy}>
           <article className="panel results-panel">
             <div className="panel-header"><h2>Analysis result</h2></div>
-            <div className="parser-result" role="status" aria-live="polite">
-              {busy ? <h3>Analyzing source…</h3> : requestError ? (
-                <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
-              ) : result?.success ? (
-                <><div className="empty-icon"><StarIcon /></div><h3>Syntax analysis successful.</h3><p>Semantic analysis successful.</p></>
-              ) : result && !result.success ? (
-                <><h3>{result.error.phase} error</h3><p className="parser-error-line">Line {result.error.line}</p><p>{result.error.message}</p></>
-              ) : (
-                <><div className="empty-icon"><StarIcon /></div><h3>Ready to analyze</h3><p>Analyze your source to check syntax and static semantics.</p></>
-              )}
+            <div className="parser-result-tabs" role="tablist" aria-label="Parser result views">
+              <button type="button" role="tab" aria-selected={parserView === "diagnostics"} onClick={() => setParserView("diagnostics")}>Diagnostics</button>
+              <button type="button" role="tab" aria-selected={parserView === "parser"} onClick={() => setParserView("parser")}>Parser Output</button>
+              <button type="button" role="tab" aria-selected={parserView === "grammars"} onClick={() => setParserView("grammars")}>Followed Grammars</button>
             </div>
+            {parserView === "diagnostics" ? (
+              <div className="parser-result" role="status" aria-live="polite">
+                {busy ? <h3>Analyzing source…</h3> : requestError ? (
+                  <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
+                ) : result?.success ? (
+                  <><div className="empty-icon"><StarIcon /></div><h3>Syntax analysis successful.</h3><p>The parser accepted the source.</p></>
+                ) : result && !result.success ? (
+                  <DiagnosticPanel error={result.error} />
+                ) : (
+                  <><div className="empty-icon"><StarIcon /></div><h3>Ready to analyze</h3><p>Analyze your source to check syntax and static semantics.</p></>
+                )}
+              </div>
+            ) : parserView === "parser" ? (
+              <OutputPanel output={result?.parserOutput} label="Parser output" />
+            ) : (
+              <div className="grammar-result" role="tabpanel" aria-label="Followed grammars">
+                {result?.grammars?.length ? (
+                  <ol>
+                    {result.grammars.map((grammar, index) => (
+                      <li key={`${grammar}-${index}`}><code>{grammar}</code></li>
+                    ))}
+                  </ol>
+                ) : (
+                  <div className="empty-state">
+                    <div className="empty-icon"><StarIcon /></div>
+                    <h3>{busy ? "Analyzing source…" : "No grammar trace yet"}</h3>
+                    <p>Analyze valid or invalid source to see the grammar productions reached by the parser.</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </article>
+        </section>
+      </main>
+      <footer className="holiday-footer"><svg viewBox="0 0 1280 110" preserveAspectRatio="none" aria-hidden="true"><path d="M0 40Q80 10 160 36T320 34T480 38T640 30T800 40T960 32T1120 38T1280 30V110H0Z" fill="#fff8ec" /></svg></footer>
+    </div>
+  )
+}
+
+function SemanticsScreen({
+  onNavigate,
+  source,
+  onSourceChange,
+}: {
+  onNavigate: (screen: Screen) => void
+  source: string
+  onSourceChange: (source: string) => void
+}) {
+  const [result, setResult] = useState<ParseResponse | null>(null)
+  const [semanticsView, setSemanticsView] = useState<"diagnostics" | "semantics">("diagnostics")
+  const [busy, setBusy] = useState(false)
+  const [requestError, setRequestError] = useState("")
+
+  function editSource(value: string) {
+    onSourceChange(value)
+    setResult(null)
+    setRequestError("")
+  }
+
+  async function analyzeSemantics() {
+    if (busy) return
+    setBusy(true)
+    setResult(null)
+    setRequestError("")
+    try {
+      const response = await fetch("/api/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source }),
+      })
+      if (!response.ok) throw new Error(`Analyzer returned ${response.status}`)
+      setResult(await response.json() as ParseResponse)
+    } catch (error) {
+      setRequestError(error instanceof Error ? error.message : "Could not reach the analyzer")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const semanticError = result && !result.success && result.error.phase === "Semantic"
+    ? result.error
+    : null
+  const syntaxBlocked = result && !result.success && result.error.phase === "Syntax"
+    ? result.error
+    : null
+
+  return (
+    <div className="app-shell">
+      <Lights />
+      <header className="topbar">
+        <div className="brand">
+          <StarIcon />
+          <div><h1>SML Semantics</h1><p>Standard Measurement Language · Merry Christmas</p></div>
+        </div>
+        <div className="header-actions">
+          <AnalyzerTabs screen="semantics" onChange={onNavigate} disabled={busy} />
+          <button className="sample-button" type="button" onClick={() => editSource(sampleCode)} disabled={busy}>Load sample</button>
+          <button className="analyze-button" type="button" onClick={() => void analyzeSemantics()} disabled={busy}>{busy ? "Analyzing…" : "Analyze"}</button>
+        </div>
+      </header>
+      <main className="workspace">
+        <section className="source-column" aria-label="Semantics source editor">
+          <article className="panel editor-panel">
+            <div className="panel-header"><h2>Letter to the Semantics Engine</h2><span className="filename">main.sml</span></div>
+            <div className="editor">
+              <div className="editor-body">
+                <div className="line-numbers" aria-hidden="true">
+                  {source.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}
+                </div>
+                <textarea aria-label="Semantics source code" value={source} disabled={busy} onChange={(event) => editSource(event.target.value)} onKeyDown={(event) => {
+                  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") void analyzeSemantics()
+                }} spellCheck={false} wrap="off" />
+              </div>
+            </div>
+            <div className="actions">
+              <button className="clear-button" type="button" onClick={() => editSource("")} disabled={busy}>Clear</button>
+              <span className="shortcut">Ctrl + Enter to analyze</span>
+            </div>
+          </article>
+        </section>
+        <section className="results-column" aria-label="Semantics results" aria-busy={busy}>
+          <article className="panel results-panel">
+            <div className="panel-header"><h2>Semantics result</h2></div>
+            <div className="parser-result-tabs" role="tablist" aria-label="Semantics result views">
+              <button type="button" role="tab" aria-selected={semanticsView === "diagnostics"} onClick={() => setSemanticsView("diagnostics")}>Diagnostics</button>
+              <button type="button" role="tab" aria-selected={semanticsView === "semantics"} onClick={() => setSemanticsView("semantics")}>Semantics Output</button>
+            </div>
+            {semanticsView === "diagnostics" ? (
+              <div className="parser-result" role="status" aria-live="polite">
+                {busy ? <h3>Checking static semantics…</h3> : requestError ? (
+                  <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
+                ) : result?.success ? (
+                  <><div className="semantic-pass"><StarIcon /></div><h3>Semantic analysis successful.</h3><p>All static semantic checks passed.</p></>
+                ) : semanticError ? (
+                  <DiagnosticPanel error={semanticError} />
+                ) : syntaxBlocked ? (
+                  <DiagnosticPanel error={syntaxBlocked} />
+                ) : (
+                  <><div className="empty-icon"><StarIcon /></div><h3>Ready to check semantics</h3><p>Analyze source to validate types, units, scopes, assignments, and control flow.</p></>
+                )}
+              </div>
+            ) : (
+              <OutputPanel output={result?.semanticsOutput} label="Semantics output" />
+            )}
           </article>
         </section>
       </main>
@@ -151,15 +364,21 @@ function ParserScreen({ onBack }: { onBack: () => void }) {
 }
 
 export default function App() {
-  const [screen, setScreen] = useState<"lexer" | "parser">("lexer")
-  const [view, setView] = useState<"all" | "errors" | "json">("all")
+  const [screen, setScreen] = useState<Screen>("lexer")
   const [code, setCode] = useState(sampleCode)
+  const [view, setView] = useState<"all" | "errors" | "json">("all")
   const [rows, setRows] = useState<TokenRow[]>([])
   const [hasAnalyzed, setHasAnalyzed] = useState(false)
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [requestError, setRequestError] = useState("")
   const lineCount = useMemo(() => code.split("\n").length, [code])
   const errorCount = rows.filter((row) => row.isError).length
+  const updateSource = (value: string) => {
+    setCode(value)
+    setRows([])
+    setHasAnalyzed(false)
+    setRequestError("")
+  }
   const analyze = async () => {
     setIsAnalyzing(true)
     setRequestError("")
@@ -205,7 +424,8 @@ export default function App() {
 
   const visibleRows = view === "errors" ? rows.filter((row) => row.isError) : rows
 
-  if (screen === "parser") return <ParserScreen onBack={() => setScreen("lexer")} />
+  if (screen === "parser") return <ParserScreen onNavigate={setScreen} source={code} onSourceChange={updateSource} />
+  if (screen === "semantics") return <SemanticsScreen onNavigate={setScreen} source={code} onSourceChange={updateSource} />
 
   return (
     <div className="app-shell">
@@ -224,9 +444,9 @@ export default function App() {
           </div>
         </div>
         <div className="header-actions">
-          <button className="sample-button" type="button" onClick={() => setScreen("parser")} disabled={isAnalyzing}>Parser</button>
+          <AnalyzerTabs screen="lexer" onChange={setScreen} disabled={isAnalyzing} />
           <span className="holiday-chip">Happy Holidays</span>
-          <button className="sample-button" type="button" onClick={() => setCode(sampleCode)}>Load sample</button>
+          <button className="sample-button" type="button" onClick={() => updateSource(sampleCode)}>Load sample</button>
           <button className="analyze-button" type="button" onClick={() => void analyze()} disabled={isAnalyzing}>
             {isAnalyzing ? "Unwrapping…" : "Unwrap Tokens"}
           </button>
@@ -248,7 +468,7 @@ export default function App() {
                 <textarea
                   aria-label="Source code"
                   value={code}
-                  onChange={(event) => setCode(event.target.value)}
+                  onChange={(event) => updateSource(event.target.value)}
                   onKeyDown={(event) => {
                     if ((event.ctrlKey || event.metaKey) && event.key === "Enter")
                       void analyze()
