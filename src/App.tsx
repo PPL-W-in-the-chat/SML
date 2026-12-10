@@ -92,9 +92,11 @@ type AnalyzerOutput = {
   [key: string]: unknown
 }
 
+type ParseError = { phase: string; line: number; column: number; endColumn: number; message: string; cause: string; suggestion: string; sourceLine: string }
+
 type ParseResponse =
-  | { success: true; error: null; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
-  | { success: false; error: { phase: string; line: number; column: number; endColumn: number; message: string; cause: string; suggestion: string; sourceLine: string }; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
+  | { success: true; error: null; errors: ParseError[]; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
+  | { success: false; error: ParseError; errors: ParseError[]; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
 
 function OutputPanel({ output, label }: { output: AnalyzerOutput | undefined; label: string }) {
   if (!output) {
@@ -107,8 +109,6 @@ function OutputPanel({ output, label }: { output: AnalyzerOutput | undefined; la
     </div>
   )
 }
-
-type ParseError = Extract<ParseResponse, { success: false }>["error"]
 
 function DiagnosticPanel({ error }: { error: ParseError }) {
   const marker = `${" ".repeat(Math.max(0, error.column - 1))}^${"~".repeat(Math.max(0, Math.min(24, error.endColumn - error.column - 1)))}`
@@ -126,6 +126,19 @@ function DiagnosticPanel({ error }: { error: ParseError }) {
       <p className="diagnostic-message">{error.message}</p>
       <p className="diagnostic-suggestion"><strong>How to fix:</strong> {error.suggestion}</p>
     </>
+  )
+}
+
+function DiagnosticList({ errors }: { errors: ParseError[] }) {
+  return (
+    <div className="diagnostic-list">
+      <p>{errors.length} {errors.length === 1 ? "error" : "errors"} reported</p>
+      {errors.map((error, index) => (
+        <section className="diagnostic-item" key={`${error.line}-${error.column}-${index}`} aria-label={`Error ${index + 1} on line ${error.line}`}>
+          <DiagnosticPanel error={error} />
+        </section>
+      ))}
+    </div>
   )
 }
 
@@ -218,7 +231,7 @@ function ParserScreen({
                 ) : result?.success ? (
                   <><div className="empty-icon"><StarIcon /></div><h3>Syntax analysis successful.</h3><p>The parser accepted the source.</p></>
                 ) : result && !result.success ? (
-                  <DiagnosticPanel error={result.error} />
+                  <DiagnosticList errors={result.errors} />
                 ) : (
                   <><div className="empty-icon"><StarIcon /></div><h3>Ready to analyze</h3><p>Analyze your source to check syntax and static semantics.</p></>
                 )}
@@ -290,11 +303,11 @@ function SemanticsScreen({
     }
   }
 
-  const semanticError = result && !result.success && result.error.phase === "Semantic"
-    ? result.error
+  const semanticErrors = result && !result.success && result.error.phase === "Semantic"
+    ? result.errors
     : null
   const syntaxBlocked = result && !result.success && result.error.phase === "Syntax"
-    ? result.error
+    ? result.errors
     : null
 
   return (
@@ -344,10 +357,10 @@ function SemanticsScreen({
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
                 ) : result?.success ? (
                   <><div className="semantic-pass"><StarIcon /></div><h3>Semantic analysis successful.</h3><p>All static semantic checks passed.</p></>
-                ) : semanticError ? (
-                  <DiagnosticPanel error={semanticError} />
+                ) : semanticErrors ? (
+                  <DiagnosticList errors={semanticErrors} />
                 ) : syntaxBlocked ? (
-                  <DiagnosticPanel error={syntaxBlocked} />
+                  <><p>Fix the syntax errors before checking semantics.</p><DiagnosticList errors={syntaxBlocked} /></>
                 ) : (
                   <><div className="empty-icon"><StarIcon /></div><h3>Ready to check semantics</h3><p>Analyze source to validate types, units, scopes, assignments, and control flow.</p></>
                 )}
@@ -518,7 +531,7 @@ export default function App() {
             ) : (
               <div className="table-wrap">
                 <table>
-                  <thead><tr><th scope="col">Line:Col</th><th scope="col">Type</th><th scope="col">Lexeme</th><th scope="col">Detail</th></tr></thead>
+                  <thead><tr><th scope="col">Line:Col</th><th scope="col">Token</th><th scope="col">Lexeme</th><th scope="col">Detail</th></tr></thead>
                   <tbody>
                     {visibleRows.map((row, index) => (
                       <tr className={row.isError ? "error-row" : undefined} key={`${row.line}-${row.column}-${index}`}>
