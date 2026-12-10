@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
 from .lexer import tokenize
+from .sml_analyzer import AnalysisError, analyze_source
 
 
 class AnalyzeRequest(BaseModel):
@@ -13,6 +14,10 @@ class AnalyzeRequest(BaseModel):
 
     source: str = Field(max_length=1_000_000)
     keep_comments: bool = Field(default=False, alias="keepComments")
+
+
+class ParseRequest(BaseModel):
+    source: str = Field(max_length=1_000_000)
 
 
 app = FastAPI(title="SML Lexical Analyzer API", version="1.0.0")
@@ -33,3 +38,15 @@ def analyze(request: AnalyzeRequest) -> dict[str, list[dict]]:
         ],
         "errors": [asdict(token) for token in analyzed if token.type == "ERR"],
     }
+
+
+@app.post("/api/parse")
+def parse(request: ParseRequest) -> dict[str, object]:
+    try:
+        analyze_source(request.source)
+    except AnalysisError as error:
+        return {
+            "success": False,
+            "error": {"phase": error.phase, "line": error.line, "message": error.message},
+        }
+    return {"success": True, "error": None}

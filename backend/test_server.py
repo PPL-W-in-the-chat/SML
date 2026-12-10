@@ -1,6 +1,6 @@
 import unittest
 
-from backend.server import AnalyzeRequest, analyze, health
+from backend.server import AnalyzeRequest, ParseRequest, analyze, health, parse
 
 
 class AnalyzerApiContractTests(unittest.TestCase):
@@ -25,6 +25,28 @@ class AnalyzerApiContractTests(unittest.TestCase):
         result = analyze(request)
 
         self.assertEqual(result["tokens"][0]["type"], "CMT")
+
+    def test_parser_success(self) -> None:
+        self.assertEqual(
+            parse(ParseRequest(source="let count = 5;")),
+            {"success": True, "error": None},
+        )
+
+    def test_parser_reports_first_syntax_error(self) -> None:
+        result = parse(ParseRequest(source="let count = 5;\nlet = 6;\nlet = 7;"))
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], {
+            "phase": "Syntax", "line": 2,
+            "message": "expected binding name, found '='",
+        })
+
+    def test_parser_reports_semantic_error(self) -> None:
+        result = parse(ParseRequest(source="print(notDeclared);"))
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], {
+            "phase": "Semantic", "line": 1,
+            "message": "undeclared variable 'notDeclared'",
+        })
 
 
 if __name__ == "__main__":
