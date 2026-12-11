@@ -21,6 +21,11 @@ class NumberTokenTests(unittest.TestCase):
             ],
         )
 
+    def test_numeric_value_conversion_can_be_skipped(self) -> None:
+        lexeme = "1" * 4301
+        token = tokenize(lexeme, include_numeric_values=False)[0]
+        self.assertEqual((token.type, token.lexeme, token.value), ("INT", lexeme, None))
+
 
 if __name__ == "__main__":
     unittest.main()

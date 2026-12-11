@@ -82,9 +82,15 @@ Mark = Tuple[int, int, int]
 
 
 class SMLLexer:
-    def __init__(self, source: str, keep_comments: bool = False):
+    def __init__(
+        self,
+        source: str,
+        keep_comments: bool = False,
+        include_numeric_values: bool = True,
+    ):
         self.src = source
         self.keep_comments = keep_comments
+        self.include_numeric_values = include_numeric_values
         self.pos = 0
         self.line = 1
         self.col = 1
@@ -211,7 +217,11 @@ class SMLLexer:
                 self._advance()
             is_decimal = True
         number_text = self.src[mark[0]:self.pos]
-        magnitude = float(number_text) if is_decimal else int(number_text)
+        magnitude = (
+            (float(number_text) if is_decimal else int(number_text))
+            if self.include_numeric_values
+            else None
+        )
         return self._make("DEC" if is_decimal else "INT", mark, magnitude)
 
     def _string(self, mark: Mark) -> Token:
@@ -245,8 +255,12 @@ class SMLLexer:
         return self._make(ONE_CHAR_OPERATORS[c], mark)
 
 
-def tokenize(source: str, keep_comments: bool = False) -> List[Token]:
-    return SMLLexer(source, keep_comments).tokenize()
+def tokenize(
+    source: str,
+    keep_comments: bool = False,
+    include_numeric_values: bool = True,
+) -> List[Token]:
+    return SMLLexer(source, keep_comments, include_numeric_values).tokenize()
 
 
 def _shorten(text: str, limit: int = 48) -> str:

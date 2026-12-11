@@ -10,7 +10,9 @@ class LexicalGateTests(unittest.TestCase):
     def test_analysis_uses_the_shared_lexer(self):
         with patch("sml_analyzer.tokenize", wraps=tokenize) as shared_lexer:
             analyze_source("let value = 1;")
-        shared_lexer.assert_called_once_with("let value = 1;")
+        shared_lexer.assert_called_once_with(
+            "let value = 1;", include_numeric_values=False
+        )
 
     def test_unsupported_characters_prevent_parser_and_semantic_analyzer_creation(self):
         for source in ("let value = @;", "let = ;\n\u00e9", 'print("caf\u00e9");', "// \u00e9", "/* \u00e9 */"):

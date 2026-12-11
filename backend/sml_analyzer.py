@@ -65,7 +65,7 @@ def lex(source: str) -> list[Token]:
         "UND", "UPD_DEC", "UPD_INC",
     }
 
-    for token in tokenize(source):
+    for token in tokenize(source, include_numeric_values=False):
         start = line_starts[token.line - 1] + token.column - 1
         end = start + len(token.lexeme)
         if token.type == "ERR":
