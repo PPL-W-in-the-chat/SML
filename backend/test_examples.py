@@ -2,6 +2,7 @@ import unittest
 from pathlib import Path
 
 from backend.lexer import tokenize
+from backend.server import ParseRequest, parse
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
@@ -9,6 +10,40 @@ EXAMPLES = REPOSITORY_ROOT / "examples"
 
 
 class DemoExampleTests(unittest.TestCase):
+    def test_valid_examples_pass_syntax_and_semantics(self) -> None:
+        for example in sorted(EXAMPLES.glob("valid_*.sml")):
+            with self.subTest(example=example.name):
+                result = parse(ParseRequest(source=example.read_text(encoding="utf-8")))
+                self.assertTrue(result["success"], result["errors"])
+                self.assertEqual(result["parserOutput"]["status"], "passed")
+                self.assertEqual(result["semanticsOutput"]["status"], "passed")
+
+    def test_syntax_demo_reports_eight_errors_and_preserves_valid_tail(self) -> None:
+        source = (EXAMPLES / "syntax_error.sml").read_text(encoding="utf-8")
+        self.assertFalse(any(token.type == "ERR" for token in tokenize(source)))
+        result = parse(ParseRequest(source=source))
+        self.assertEqual(len(result["errors"]), 8)
+        self.assertTrue(all(error["phase"] == "Syntax" for error in result["errors"]))
+        self.assertEqual(result["semanticsOutput"]["status"], "blocked")
+        tail = result["parserOutput"]["tree"]["children"][-2:]
+        self.assertEqual(tail[0]["details"]["name"], "recovered")
+        self.assertEqual(tail[1]["kind"], "print")
+
+    def test_semantic_demo_reports_fifteen_independent_errors(self) -> None:
+        source = (EXAMPLES / "semantic_error.sml").read_text(encoding="utf-8")
+        self.assertFalse(any(token.type == "ERR" for token in tokenize(source)))
+        result = parse(ParseRequest(source=source))
+        self.assertEqual(result["parserOutput"]["status"], "passed")
+        self.assertEqual(result["semanticsOutput"]["status"], "failed")
+        self.assertEqual(len(result["errors"]), 15)
+        self.assertTrue(all(error["phase"] == "Semantic" for error in result["errors"]))
+        lines = [error["line"] for error in result["errors"]]
+        self.assertEqual(lines, sorted(lines))
+        symbols = {symbol["name"]: symbol for symbol in result["semanticsOutput"]["symbols"]}
+        self.assertTrue(symbols["count"]["invalid"])
+        self.assertFalse(symbols["recovered"]["invalid"])
+        self.assertTrue(symbols["recovered"]["initialized"])
+
     def test_valid_examples_have_no_lexical_errors(self) -> None:
         for example in sorted(EXAMPLES.glob("valid_*.sml")):
             with self.subTest(example=example.name):
