@@ -11,16 +11,14 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Optional, Sequence
 
+if __package__:
+    from .lexer import tokenize
+else:
+    from lexer import tokenize
 
-KEYWORDS = {
-    "let", "const", "fn", "return", "if", "else", "for", "while", "break",
-    "continue", "input", "print", "assert", "as", "import",
-}
+
 PRIMITIVES = {"int", "float", "bool", "text"}
 DIMENSIONS = {"Length", "Mass", "Time", "Force"}
-NOISE_WORDS = {"to", "then", "do"}
-RESERVED = KEYWORDS | PRIMITIVES | DIMENSIONS | NOISE_WORDS | {"true", "false"}
-IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 NUMBER_RE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z")
 DIGITS_RE = re.compile(r"[0-9]+\Z")
 
@@ -56,110 +54,47 @@ class Token:
 
 
 def lex(source: str) -> list[Token]:
-    allowed_symbols = set('.+-*/%^<>=!&|(){}[];:,"_ \t\r\n')
-    for index, character in enumerate(source):
-        if not (character.isascii() and (character.isalnum() or character in allowed_symbols)):
-            prefix = source[:index]
-            error_line = len(re.findall(r"\r\n|\r|\n", prefix)) + 1
-            error_column = index - max(prefix.rfind("\n"), prefix.rfind("\r"))
-            raise AnalysisError("Lexical", error_line, f"character {character!r} is not part of the SML character set", error_column)
-    tokens: list[Token] = []
-    i = 0
-    line = 1
-    column = 1
-    multi = ("++", "--", "+=", "-=", "*=", "/=", "==", "!=", "<=", ">=", "&&", "||")
-    singles = set("+-*/%^=!<>(){}[];,:")
+    line_starts = [0]
+    line_starts.extend(match.end() for match in re.finditer(r"\r\n|\r|\n", source))
+    parser_tokens: list[Token] = []
+    symbol_types = {
+        "AMP", "ASG", "ASG_ADD", "ASG_DIV", "ASG_MUL", "ASG_SUB", "BAR",
+        "BRC_L", "BRC_R", "BRK_L", "BRK_R", "COL", "COM", "DOT",
+        "LOG_AND", "LOG_NOT", "LOG_OR", "PAR_L", "PAR_R", "REL_EQ",
+        "REL_GE", "REL_GT", "REL_LE", "REL_LT", "REL_NE", "SEM",
+        "UND", "UPD_DEC", "UPD_INC",
+    }
 
-    def advance(text: str) -> None:
-        nonlocal line, column
-        count = len(re.findall(r"\r\n|\r|\n", text))
-        if count:
-            line += count
-            last_newline = max(text.rfind("\n"), text.rfind("\r"))
-            column = len(text[last_newline + 1:]) + 1
+    for token in tokenize(source):
+        start = line_starts[token.line - 1] + token.column - 1
+        end = start + len(token.lexeme)
+        if token.type == "ERR":
+            raise AnalysisError("Lexical", token.line, str(token.value), token.column)
+        if token.type == "STR_U":
+            message = (
+                "string literal cannot contain a line break"
+                if end < len(source) and source[end] in "\r\n"
+                else "unterminated string literal"
+            )
+            raise AnalysisError("Syntax", token.line, message, token.column)
+        if token.type == "CMT_U":
+            raise AnalysisError("Syntax", token.line, "unterminated block comment", token.column)
+
+        if token.type == "ID":
+            kind = "IDENT"
+        elif token.type in ("INT", "DEC"):
+            kind = "NUMBER"
+        elif token.type == "STR":
+            kind = "STRING"
+        elif token.type == "EOF":
+            kind = "EOF"
+        elif token.type in symbol_types or token.type.startswith(("AR_", "REL_", "LOG_", "UPD_")):
+            kind = "SYMBOL"
         else:
-            column += len(text)
-
-    while i < len(source):
-        ch = source[i]
-        if ch in " \t\r\n":
-            if source.startswith("\r\n", i):
-                advance("\r\n")
-                i += 2
-                continue
-            advance(ch)
-            i += 1
-            continue
-        if source.startswith("//", i):
-            end = i
-            while end < len(source) and source[end] not in "\r\n":
-                end += 1
-            advance(source[i:end])
-            i = end
-            continue
-        if source.startswith("/*", i):
-            start_line, start_column = line, column
-            end = source.find("*/", i + 2)
-            if end < 0:
-                raise AnalysisError("Syntax", start_line, "unterminated block comment", start_column)
-            text = source[i:end + 2]
-            advance(text)
-            i = end + 2
-            continue
-        start, start_line, start_column = i, line, column
-        if ch == '"':
-            i += 1
-            while i < len(source) and source[i] != '"':
-                if source[i] in "\r\n":
-                    raise AnalysisError("Syntax", start_line, "string literal cannot contain a line break", start_column)
-                i += 1
-            if i >= len(source):
-                raise AnalysisError("Syntax", start_line, "unterminated string literal", start_column)
-            i += 1
-            text = source[start:i]
-            allowed_symbols = set(".+-*/%^<>=!&|(){}[];:,\"_")
-            for character in text[1:-1]:
-                if not (character.isascii() and (character.isalnum() or character in " \t" or character in allowed_symbols)):
-                    raise AnalysisError("Syntax", start_line, f"invalid character {character!r} in string literal", start_column)
-            tokens.append(Token("STRING", text, start_line, start_column, start, i))
-            advance(text)
-            continue
-        if ch.isascii() and ch.isalpha():
-            i += 1
-            while i < len(source) and source[i].isascii() and (source[i].isalnum() or source[i] == "_"):
-                i += 1
-            text = source[start:i]
-            kind = "RESERVED" if text in RESERVED else "IDENT"
-            tokens.append(Token(kind, text, start_line, start_column, start, i))
-            advance(text)
-            continue
-        if ch.isascii() and ch.isdigit():
-            i += 1
-            while i < len(source) and source[i].isascii() and source[i].isdigit():
-                i += 1
-            if i < len(source) and source[i] == ".":
-                i += 1
-                while i < len(source) and source[i].isascii() and source[i].isdigit():
-                    i += 1
-            text = source[start:i]
-            tokens.append(Token("NUMBER", text, start_line, start_column, start, i))
-            advance(text)
-            continue
-        matched = next((op for op in multi if source.startswith(op, i)), None)
-        if matched:
-            i += len(matched)
-            tokens.append(Token("SYMBOL", matched, start_line, start_column, start, i))
-            advance(matched)
-            continue
-        if ch in singles:
-            i += 1
-            tokens.append(Token("SYMBOL", ch, start_line, start_column, start, i))
-            advance(ch)
-            continue
-        raise AnalysisError("Syntax", line, f"unexpected character {ch!r}", column)
-
-    tokens.append(Token("EOF", "<end of input>", line, column, len(source), len(source)))
-    return tokens
+            kind = "RESERVED"
+        text = "<end of input>" if token.type == "EOF" else token.lexeme
+        parser_tokens.append(Token(kind, text, token.line, token.column, start, end))
+    return parser_tokens
 
 
 @dataclass

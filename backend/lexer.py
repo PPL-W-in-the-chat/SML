@@ -97,8 +97,12 @@ class SMLLexer:
         for _ in range(n):
             if self.pos >= len(self.src):
                 return
-            if self.src[self.pos] == "\n":
+            if self.src[self.pos] == "\r":
                 self.line += 1
+                self.col = 1
+            elif self.src[self.pos] == "\n":
+                if self.pos == 0 or self.src[self.pos - 1] != "\r":
+                    self.line += 1
                 self.col = 1
             else:
                 self.col += 1
