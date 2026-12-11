@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 
 type TokenRow = {
   lexeme: string
@@ -196,6 +196,11 @@ function ParserScreen({
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [busy, setBusy] = useState(false)
   const [requestError, setRequestError] = useState("")
+  const diagnosticDetails = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (diagnosticDetails.current) diagnosticDetails.current.scrollTop = 0
+  }, [selectedIndex, singleError, result, parserView])
 
   function editSource(value: string) {
     onSourceChange(value)
@@ -274,7 +279,7 @@ function ParserScreen({
               )}
             </div>
             {parserView === "diagnostics" ? (
-              <div key={`${singleError}-${selectedIndex}`} className="parser-result" role="status" aria-live="polite">
+              <div ref={diagnosticDetails} className="parser-result" role="status" aria-live="polite">
                 {busy ? <h3>Analyzing source…</h3> : requestError ? (
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
                 ) : result?.success ? (
@@ -326,6 +331,11 @@ function SemanticsScreen({
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [busy, setBusy] = useState(false)
   const [requestError, setRequestError] = useState("")
+  const diagnosticDetails = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (diagnosticDetails.current) diagnosticDetails.current.scrollTop = 0
+  }, [selectedIndex, singleError, result])
 
   function editSource(value: string) {
     onSourceChange(value)
@@ -409,7 +419,7 @@ function SemanticsScreen({
                 </>
               )}
             </div>
-              <div key={`${singleError}-${selectedIndex}`} className="parser-result" role="status" aria-live="polite">
+              <div ref={diagnosticDetails} className="parser-result" role="status" aria-live="polite">
                 {busy ? <h3>Checking static semantics…</h3> : requestError ? (
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
                 ) : result?.success ? (
