@@ -56,6 +56,13 @@ class Token:
 
 
 def lex(source: str) -> list[Token]:
+    allowed_symbols = set('.+-*/%^<>=!&|(){}[];:,"_ \t\r\n')
+    for index, character in enumerate(source):
+        if not (character.isascii() and (character.isalnum() or character in allowed_symbols)):
+            prefix = source[:index]
+            error_line = len(re.findall(r"\r\n|\r|\n", prefix)) + 1
+            error_column = index - max(prefix.rfind("\n"), prefix.rfind("\r"))
+            raise AnalysisError("Lexical", error_line, f"character {character!r} is not part of the SML character set", error_column)
     tokens: list[Token] = []
     i = 0
     line = 1

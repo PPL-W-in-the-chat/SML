@@ -117,9 +117,22 @@ class AnalyzerApiContractTests(unittest.TestCase):
 
     def test_lexical_error_blocks_parser_and_semantics_outputs(self) -> None:
         result = parse(ParseRequest(source="let value = @;"))
-        self.assertEqual(result["error"]["phase"], "Syntax")
+        self.assertEqual(result["error"]["phase"], "Lexical")
         self.assertEqual(result["errors"], [result["error"]])
         self.assertEqual(result["error"]["column"], 13)
+        self.assertEqual(result["parserOutput"]["status"], "blocked")
+        self.assertEqual(result["semanticsOutput"]["status"], "blocked")
+        self.assertIn("Lexical analysis failed", result["parserOutput"]["reason"])
+        self.assertIn("Lexical analysis failed", result["semanticsOutput"]["reason"])
+        self.assertEqual(result["grammars"], [])
+        self.assertIn("character set", result["error"]["cause"])
+        self.assertIn("highlighted character", result["error"]["suggestion"])
+
+    def test_non_ascii_character_inside_string_is_lexical_and_precisely_located(self) -> None:
+        result = parse(ParseRequest(source='print("caf\u00e9");'))
+        self.assertEqual(result["error"]["phase"], "Lexical")
+        self.assertEqual(result["error"]["column"], 11)
+        self.assertEqual(result["error"]["endColumn"], 12)
         self.assertEqual(result["parserOutput"]["status"], "blocked")
         self.assertEqual(result["semanticsOutput"]["status"], "blocked")
 
