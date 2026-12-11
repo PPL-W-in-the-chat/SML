@@ -25,6 +25,11 @@ app = FastAPI(title="SML Lexical Analyzer API", version="1.0.0")
 
 
 def explain_error(phase: str, message: str) -> tuple[str, str]:
+    if phase == "Lexical":
+        return (
+            "This character is outside SML's supported ASCII character set.",
+            "Remove the highlighted character or replace it with a character supported by SML.",
+        )
     if phase == "Syntax":
         if "expected ';'" in message:
             found = re.search(r"found '([^']+)'", message)
@@ -147,7 +152,7 @@ def error_diagnostic(error: AnalysisError, lines: list[str]) -> dict[str, object
         operator = re.search(r"operator (==|!=|<=|>=|&&|\|\||[+\-*/%^<>!])", error.message)
         if operator:
             candidates.insert(0, operator.group(1))
-    if error.phase == "Syntax":
+    if error.phase in ("Lexical", "Syntax"):
         if found_token and found_token.group(1) == "<end of input>":
             column = len(source_line) + 1
             end_column = column

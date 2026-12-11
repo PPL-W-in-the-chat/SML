@@ -55,6 +55,11 @@ and analyzer CLI report all collected syntax and semantic errors. Lexical
 failures in the parser's scanner still stop at the first error. Within a
 single expression, analysis stops at its first error.
 
+Unsupported characters are reported as lexical errors, including inside
+strings and comments. They prevent parsing and semantic analysis; both
+panels explain that analysis is blocked. Malformed forms composed of supported
+characters, such as unterminated strings, retain their syntax-error labels.
+
 Recovery is best effort: malformed nesting can hide later errors or produce
 follow-on diagnostics. Correct the earlier errors and analyze again.
 

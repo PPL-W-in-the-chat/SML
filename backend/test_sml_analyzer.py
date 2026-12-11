@@ -3,6 +3,48 @@ import unittest
 from unittest.mock import patch
 
 from sml_analyzer import AnalysisError, analyze_source, main
+from backend.lexer import CHARACTER
+
+
+class LexicalGateTests(unittest.TestCase):
+    def test_unsupported_characters_prevent_parser_and_semantic_analyzer_creation(self):
+        for source in ("let value = @;", "let = ;\n\u00e9", 'print("caf\u00e9");', "// \u00e9", "/* \u00e9 */"):
+            with self.subTest(source=source), patch("sml_analyzer.Parser") as parser, patch("sml_analyzer.SemanticAnalyzer") as analyzer:
+                with self.assertRaises(AnalysisError) as raised:
+                    analyze_source(source)
+                self.assertEqual(raised.exception.phase, "Lexical")
+                parser.assert_not_called()
+                analyzer.assert_not_called()
+
+    def test_character_validation_matches_lexer_character_set(self):
+        for code in range(128):
+            character = chr(code)
+            with self.subTest(character=repr(character)):
+                if character in CHARACTER:
+                    analyze_source("// " + character)
+                else:
+                    with self.assertRaises(AnalysisError) as raised:
+                        analyze_source("// " + character)
+                    self.assertEqual(raised.exception.phase, "Lexical")
+
+    def test_lexical_locations_support_all_line_endings(self):
+        for newline in ("\n", "\r", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                with self.assertRaises(AnalysisError) as raised:
+                    analyze_source("let value = 1;" + newline + "// \u00e9")
+                self.assertEqual((raised.exception.line, raised.exception.column), (2, 4))
+
+    def test_malformed_supported_forms_remain_syntax_errors(self):
+        for source in ('print("unfinished', "/* unfinished", "let value = 007;", "let value = 1 & 2;"):
+            with self.subTest(source=source):
+                with self.assertRaises(AnalysisError) as raised:
+                    analyze_source(source)
+                self.assertEqual(raised.exception.phase, "Syntax")
+
+    def test_cli_labels_unsupported_characters_lexical(self):
+        with patch("sys.stdin", io.StringIO("let value = @;")), patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(main([]), 1)
+        self.assertIn("Lexical error", stderr.getvalue())
 
 
 class SemanticRecoveryTests(unittest.TestCase):
