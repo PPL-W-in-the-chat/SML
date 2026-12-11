@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 
 type TokenRow = {
   lexeme: string
@@ -39,6 +39,42 @@ function StarIcon() {
 }
 
 type Screen = "lexer" | "parser" | "semantics"
+
+function SourceEditor({ label, value, onChange, onAnalyze, disabled = false, placeholder }: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  onAnalyze: () => void
+  disabled?: boolean
+  placeholder?: string
+}) {
+  const lineNumbers = useRef<HTMLDivElement>(null)
+
+  return (
+    <div className="editor-body">
+      <div className="line-numbers" aria-hidden="true">
+        <div ref={lineNumbers}>
+          {value.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}
+        </div>
+      </div>
+      <textarea
+        aria-label={label}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        onScroll={(event) => {
+          if (lineNumbers.current) lineNumbers.current.style.transform = `translateY(-${event.currentTarget.scrollTop}px)`
+        }}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === "Enter") onAnalyze()
+        }}
+        placeholder={placeholder}
+        spellCheck={false}
+        wrap="off"
+      />
+    </div>
+  )
+}
 
 function AnalyzerTabs({
   screen,
@@ -121,19 +157,21 @@ function DiagnosticToggle({ checked, onChange }: { checked: boolean; onChange: (
   )
 }
 
-function DiagnosticList({ errors, singleError }: { errors: ParseError[]; singleError: boolean }) {
-  const [selectedIndex, setSelectedIndex] = useState(0)
+function DiagnosticNavigation({ index, total, onChange }: { index: number; total: number; onChange: (index: number) => void }) {
+  return (
+    <nav className="diagnostic-navigation" aria-label="Error navigation">
+      <button type="button" disabled={index === 0} onClick={() => onChange(index - 1)}>Back</button>
+      <span aria-live="polite">Error {index + 1} of {total}</span>
+      <button type="button" disabled={index === total - 1} onClick={() => onChange(index + 1)}>Next</button>
+    </nav>
+  )
+}
+
+function DiagnosticList({ errors, singleError, selectedIndex }: { errors: ParseError[]; singleError: boolean; selectedIndex: number }) {
   const visibleErrors = singleError ? errors.slice(selectedIndex, selectedIndex + 1) : errors
 
   return (
     <div className="diagnostic-list">
-      {singleError && errors.length > 1 && (
-        <nav className="diagnostic-navigation" aria-label="Error navigation">
-          <button type="button" disabled={selectedIndex === 0} onClick={() => setSelectedIndex(selectedIndex - 1)}>Back</button>
-          <span>Error {selectedIndex + 1} of {errors.length}</span>
-          <button type="button" disabled={selectedIndex === errors.length - 1} onClick={() => setSelectedIndex(selectedIndex + 1)}>Next</button>
-        </nav>
-      )}
       {visibleErrors.map((error, index) => (
         <section className="diagnostic-item" key={`${error.line}-${error.column}-${singleError ? selectedIndex : index}`} aria-label={`Error ${(singleError ? selectedIndex : index) + 1} on line ${error.line}`}>
           <DiagnosticPanel error={error} />
@@ -155,11 +193,18 @@ function ParserScreen({
   const [result, setResult] = useState<ParseResponse | null>(null)
   const [parserView, setParserView] = useState<"diagnostics" | "grammars">("diagnostics")
   const [singleError, setSingleError] = useState(false)
+  const [selectedIndex, setSelectedIndex] = useState(0)
   const [busy, setBusy] = useState(false)
   const [requestError, setRequestError] = useState("")
+  const diagnosticDetails = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (diagnosticDetails.current) diagnosticDetails.current.scrollTop = 0
+  }, [selectedIndex, singleError, result, parserView])
 
   function editSource(value: string) {
     onSourceChange(value)
+    setSelectedIndex(0)
     setResult(null)
     setRequestError("")
   }
@@ -167,6 +212,7 @@ function ParserScreen({
   async function analyzeParser() {
     if (busy) return
     setBusy(true)
+    setSelectedIndex(0)
     setResult(null)
     setRequestError("")
     try {
@@ -203,14 +249,7 @@ function ParserScreen({
           <article className="panel editor-panel">
             <div className="panel-header"><h2>Letter to the Compiler</h2><span className="filename">main.sml</span></div>
             <div className="editor">
-              <div className="editor-body">
-                <div className="line-numbers" aria-hidden="true">
-                  {source.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}
-                </div>
-                <textarea aria-label="Parser source code" value={source} disabled={busy} onChange={(event) => editSource(event.target.value)} onKeyDown={(event) => {
-                  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") void analyzeParser()
-                }} spellCheck={false} wrap="off" />
-              </div>
+              <SourceEditor label="Parser source code" value={source} disabled={busy} onChange={editSource} onAnalyze={analyzeParser} />
             </div>
             <div className="actions">
               <button className="clear-button" type="button" onClick={() => editSource("")} disabled={busy}>Clear</button>
@@ -230,19 +269,25 @@ function ParserScreen({
                 <button type="button" role="tab" aria-selected={parserView === "grammars"} onClick={() => setParserView("grammars")}>Followed Grammars</button>
               </div>
               {parserView === "diagnostics" && result && !result.success && result.errors.length > 1 && (
-                <DiagnosticToggle checked={singleError} onChange={setSingleError} />
+                <>
+                  {singleError && <DiagnosticNavigation index={selectedIndex} total={result.errors.length} onChange={setSelectedIndex} />}
+                  <DiagnosticToggle checked={singleError} onChange={(enabled) => {
+                    setSelectedIndex(0)
+                    setSingleError(enabled)
+                  }} />
+                </>
               )}
             </div>
             {parserView === "diagnostics" ? (
-              <div className="parser-result" role="status" aria-live="polite">
+              <div ref={diagnosticDetails} className="parser-result" role="status" aria-live="polite">
                 {busy ? <h3>Analyzing source…</h3> : requestError ? (
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
                 ) : result?.success ? (
                   <><div className="empty-icon"><StarIcon /></div><h3>Syntax analysis successful.</h3><p>The parser accepted the source.</p></>
                 ) : result && !result.success && result.error.phase === "Lexical" ? (
-                  <><h3>Syntax analysis blocked</h3><p>Lexical analysis failed. Fix the unsupported character before parsing.</p><DiagnosticList key={String(singleError)} errors={result.errors} singleError={singleError} /></>
+                  <><h3>Syntax analysis blocked</h3><p>Lexical analysis failed. Fix the unsupported character before parsing.</p><DiagnosticList key={String(singleError)} errors={result.errors} singleError={singleError} selectedIndex={selectedIndex} /></>
                 ) : result && !result.success ? (
-                  <DiagnosticList key={String(singleError)} errors={result.errors} singleError={singleError} />
+                  <DiagnosticList key={String(singleError)} errors={result.errors} singleError={singleError} selectedIndex={selectedIndex} />
                 ) : (
                   <><div className="empty-icon"><StarIcon /></div><h3>Ready to analyze</h3><p>Analyze your source to check syntax and static semantics.</p></>
                 )}
@@ -283,11 +328,18 @@ function SemanticsScreen({
 }) {
   const [result, setResult] = useState<ParseResponse | null>(null)
   const [singleError, setSingleError] = useState(false)
+  const [selectedIndex, setSelectedIndex] = useState(0)
   const [busy, setBusy] = useState(false)
   const [requestError, setRequestError] = useState("")
+  const diagnosticDetails = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (diagnosticDetails.current) diagnosticDetails.current.scrollTop = 0
+  }, [selectedIndex, singleError, result])
 
   function editSource(value: string) {
     onSourceChange(value)
+    setSelectedIndex(0)
     setResult(null)
     setRequestError("")
   }
@@ -295,6 +347,7 @@ function SemanticsScreen({
   async function analyzeSemantics() {
     if (busy) return
     setBusy(true)
+    setSelectedIndex(0)
     setResult(null)
     setRequestError("")
     try {
@@ -338,14 +391,7 @@ function SemanticsScreen({
           <article className="panel editor-panel">
             <div className="panel-header"><h2>Letter to the Semantics Engine</h2><span className="filename">main.sml</span></div>
             <div className="editor">
-              <div className="editor-body">
-                <div className="line-numbers" aria-hidden="true">
-                  {source.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}
-                </div>
-                <textarea aria-label="Semantics source code" value={source} disabled={busy} onChange={(event) => editSource(event.target.value)} onKeyDown={(event) => {
-                  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") void analyzeSemantics()
-                }} spellCheck={false} wrap="off" />
-              </div>
+              <SourceEditor label="Semantics source code" value={source} disabled={busy} onChange={editSource} onAnalyze={analyzeSemantics} />
             </div>
             <div className="actions">
               <button className="clear-button" type="button" onClick={() => editSource("")} disabled={busy}>Clear</button>
@@ -364,18 +410,24 @@ function SemanticsScreen({
                 <span className="diagnostic-view-label">Diagnostics</span>
               </div>
               {result && !result.success && result.errors.length > 1 && (
-                <DiagnosticToggle checked={singleError} onChange={setSingleError} />
+                <>
+                  {singleError && <DiagnosticNavigation index={selectedIndex} total={result.errors.length} onChange={setSelectedIndex} />}
+                  <DiagnosticToggle checked={singleError} onChange={(enabled) => {
+                    setSelectedIndex(0)
+                    setSingleError(enabled)
+                  }} />
+                </>
               )}
             </div>
-              <div className="parser-result" role="status" aria-live="polite">
+              <div ref={diagnosticDetails} className="parser-result" role="status" aria-live="polite">
                 {busy ? <h3>Checking static semantics…</h3> : requestError ? (
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
                 ) : result?.success ? (
                   <><div className="semantic-pass"><StarIcon /></div><h3>Semantic analysis successful.</h3><p>All static semantic checks passed.</p></>
                 ) : semanticErrors ? (
-                  <DiagnosticList key={String(singleError)} errors={semanticErrors} singleError={singleError} />
+                  <DiagnosticList key={String(singleError)} errors={semanticErrors} singleError={singleError} selectedIndex={selectedIndex} />
                 ) : blockedErrors ? (
-                  <><h3>Semantic analysis blocked</h3><p>{blockedErrors[0].phase === "Lexical" ? "Lexical analysis failed, so parsing and semantic analysis could not run. Fix the unsupported character first." : "Syntax analysis failed. Fix the syntax errors before checking semantics."}</p><DiagnosticList key={String(singleError)} errors={blockedErrors} singleError={singleError} /></>
+                  <><h3>Semantic analysis blocked</h3><p>{blockedErrors[0].phase === "Lexical" ? "Lexical analysis failed, so parsing and semantic analysis could not run. Fix the unsupported character first." : "Syntax analysis failed. Fix the syntax errors before checking semantics."}</p><DiagnosticList key={String(singleError)} errors={blockedErrors} singleError={singleError} selectedIndex={selectedIndex} /></>
                 ) : (
                   <><div className="empty-icon"><StarIcon /></div><h3>Ready to check semantics</h3><p>Analyze source to validate types, units, scopes, assignments, and control flow.</p></>
                 )}
@@ -486,23 +538,7 @@ export default function App() {
               <span className="filename">main.sml</span>
             </div>
             <div className="editor">
-              <div className="editor-body">
-                <div className="line-numbers" aria-hidden="true">
-                  {Array.from({ length: lineCount }, (_, index) => <span key={index}>{index + 1}</span>)}
-                </div>
-                <textarea
-                  aria-label="Source code"
-                  value={code}
-                  onChange={(event) => updateSource(event.target.value)}
-                  onKeyDown={(event) => {
-                    if ((event.ctrlKey || event.metaKey) && event.key === "Enter")
-                      void analyze()
-                  }}
-                  placeholder="// Enter your programming language here..."
-                  spellCheck={false}
-                  wrap="off"
-                />
-              </div>
+              <SourceEditor label="Source code" value={code} onChange={updateSource} onAnalyze={analyze} placeholder="// Enter your programming language here..." />
               <div className="editor-footer">
                 <span>{lineCount} {lineCount === 1 ? "line" : "lines"}</span>
                 <span>{code.length} characters</span>
