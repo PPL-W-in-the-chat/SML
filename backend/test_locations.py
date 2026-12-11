@@ -37,6 +37,10 @@ class TokenLocationTests(unittest.TestCase):
             ],
         )
 
+    def test_lone_carriage_return_starts_a_new_line(self) -> None:
+        tokens = tokenize("let\rvalue")
+        self.assertEqual((tokens[1].line, tokens[1].column), (2, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

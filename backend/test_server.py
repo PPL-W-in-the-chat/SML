@@ -44,6 +44,11 @@ class AnalyzerApiContractTests(unittest.TestCase):
         self.assertEqual(result["semanticsOutput"]["symbols"][0]["name"], "count")
         self.assertEqual(result["semanticsOutput"]["functions"][0]["name"], "speed")
 
+    def test_parser_accepts_integer_literals_over_python_conversion_limit(self) -> None:
+        result = parse(ParseRequest(source="let n = " + "1" * 4301 + ";"))
+        self.assertTrue(result["success"])
+        self.assertEqual(result["semanticsOutput"]["symbols"][0]["type"], "int")
+
     def test_parser_reports_multiple_syntax_errors_and_preserves_first_error(self) -> None:
         result = parse(ParseRequest(source="let count = 5;\nlet = 6;\nlet = 7;"))
         self.assertFalse(result["success"])

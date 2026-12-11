@@ -3,10 +3,17 @@ import unittest
 from unittest.mock import patch
 
 from sml_analyzer import AnalysisError, analyze_source, main
-from backend.lexer import CHARACTER
+from backend.lexer import CHARACTER, tokenize
 
 
 class LexicalGateTests(unittest.TestCase):
+    def test_analysis_uses_the_shared_lexer(self):
+        with patch("sml_analyzer.tokenize", wraps=tokenize) as shared_lexer:
+            analyze_source("let value = 1;")
+        shared_lexer.assert_called_once_with(
+            "let value = 1;", include_numeric_values=False
+        )
+
     def test_unsupported_characters_prevent_parser_and_semantic_analyzer_creation(self):
         for source in ("let value = @;", "let = ;\n\u00e9", 'print("caf\u00e9");', "// \u00e9", "/* \u00e9 */"):
             with self.subTest(source=source), patch("sml_analyzer.Parser") as parser, patch("sml_analyzer.SemanticAnalyzer") as analyzer:
@@ -35,7 +42,13 @@ class LexicalGateTests(unittest.TestCase):
                 self.assertEqual((raised.exception.line, raised.exception.column), (2, 4))
 
     def test_malformed_supported_forms_remain_syntax_errors(self):
-        for source in ('print("unfinished', "/* unfinished", "let value = 007;", "let value = 1 & 2;"):
+        for source in (
+            'print("unfinished',
+            'print("line\nbreak");',
+            "/* unfinished",
+            "let value = 007;",
+            "let value = 1 & 2;",
+        ):
             with self.subTest(source=source):
                 with self.assertRaises(AnalysisError) as raised:
                     analyze_source(source)
