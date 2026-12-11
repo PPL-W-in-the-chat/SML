@@ -123,11 +123,28 @@ function Lights() {
   )
 }
 
+type AnalyzerOutput = {
+  status: "passed" | "failed" | "blocked"
+  [key: string]: unknown
+}
+
 type ParseError = { phase: string; line: number; column: number; endColumn: number; message: string; cause: string; suggestion: string; sourceLine: string }
 
 type ParseResponse =
-  | { success: true; error: null; errors: ParseError[]; grammars: string[] }
-  | { success: false; error: ParseError; errors: ParseError[]; grammars: string[] }
+  | { success: true; error: null; errors: ParseError[]; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
+  | { success: false; error: ParseError; errors: ParseError[]; grammars: string[]; parserOutput: AnalyzerOutput; semanticsOutput: AnalyzerOutput }
+
+function OutputPanel({ output, label }: { output: AnalyzerOutput | undefined; label: string }) {
+  if (!output) {
+    return <div className="empty-state"><h3>No {label.toLowerCase()} yet</h3><p>Analyze the source to see this output.</p></div>
+  }
+  return (
+    <div className="analysis-output" role="tabpanel" aria-label={label}>
+      <div className={`output-status output-${output.status}`}>{label} {output.status}</div>
+      <pre>{JSON.stringify(output, null, 2)}</pre>
+    </div>
+  )
+}
 
 function DiagnosticPanel({ error }: { error: ParseError }) {
   const marker = `${" ".repeat(Math.max(0, error.column - 1))}^${"~".repeat(Math.max(0, Math.min(24, error.endColumn - error.column - 1)))}`
@@ -191,7 +208,7 @@ function ParserScreen({
   onSourceChange: (source: string) => void
 }) {
   const [result, setResult] = useState<ParseResponse | null>(null)
-  const [parserView, setParserView] = useState<"diagnostics" | "grammars">("diagnostics")
+  const [parserView, setParserView] = useState<"diagnostics" | "parser" | "grammars">("diagnostics")
   const [singleError, setSingleError] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -266,6 +283,7 @@ function ParserScreen({
             <div className="parser-result-toolbar">
               <div className="parser-result-tabs" role="tablist" aria-label="Parser result views">
                 <button type="button" role="tab" aria-selected={parserView === "diagnostics"} onClick={() => setParserView("diagnostics")}>Diagnostics</button>
+                <button type="button" role="tab" aria-selected={parserView === "parser"} onClick={() => setParserView("parser")}>Parser Output</button>
                 <button type="button" role="tab" aria-selected={parserView === "grammars"} onClick={() => setParserView("grammars")}>Followed Grammars</button>
               </div>
               {parserView === "diagnostics" && result && !result.success && result.errors.length > 1 && (
@@ -292,6 +310,8 @@ function ParserScreen({
                   <><div className="empty-icon"><StarIcon /></div><h3>Ready to analyze</h3><p>Analyze your source to check syntax and static semantics.</p></>
                 )}
               </div>
+            ) : parserView === "parser" ? (
+              <OutputPanel output={result?.parserOutput} label="Parser Output" />
             ) : (
               <div className="grammar-result" role="tabpanel" aria-label="Followed grammars">
                 {result?.grammars?.length ? (
@@ -327,6 +347,7 @@ function SemanticsScreen({
   onSourceChange: (source: string) => void
 }) {
   const [result, setResult] = useState<ParseResponse | null>(null)
+  const [semanticsView, setSemanticsView] = useState<"diagnostics" | "semantics">("diagnostics")
   const [singleError, setSingleError] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -335,7 +356,7 @@ function SemanticsScreen({
 
   useLayoutEffect(() => {
     if (diagnosticDetails.current) diagnosticDetails.current.scrollTop = 0
-  }, [selectedIndex, singleError, result])
+  }, [selectedIndex, singleError, result, semanticsView])
 
   function editSource(value: string) {
     onSourceChange(value)
@@ -406,10 +427,11 @@ function SemanticsScreen({
               {result && !result.success && <span className="diagnostic-count" aria-live="polite">{result.errors.length} {result.errors.length === 1 ? "error" : "errors"} reported</span>}
             </div>
             <div className="parser-result-toolbar">
-              <div className="parser-result-tabs">
-                <span className="diagnostic-view-label">Diagnostics</span>
+              <div className="parser-result-tabs" role="tablist" aria-label="Semantics result views">
+                <button type="button" role="tab" aria-selected={semanticsView === "diagnostics"} onClick={() => setSemanticsView("diagnostics")}>Diagnostics</button>
+                <button type="button" role="tab" aria-selected={semanticsView === "semantics"} onClick={() => setSemanticsView("semantics")}>Semantics Output</button>
               </div>
-              {result && !result.success && result.errors.length > 1 && (
+              {semanticsView === "diagnostics" && result && !result.success && result.errors.length > 1 && (
                 <>
                   {singleError && <DiagnosticNavigation index={selectedIndex} total={result.errors.length} onChange={setSelectedIndex} />}
                   <DiagnosticToggle checked={singleError} onChange={(enabled) => {
@@ -419,6 +441,7 @@ function SemanticsScreen({
                 </>
               )}
             </div>
+            {semanticsView === "diagnostics" ? (
               <div ref={diagnosticDetails} className="parser-result" role="status" aria-live="polite">
                 {busy ? <h3>Checking static semantics…</h3> : requestError ? (
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
@@ -432,6 +455,9 @@ function SemanticsScreen({
                   <><div className="empty-icon"><StarIcon /></div><h3>Ready to check semantics</h3><p>Analyze source to validate types, units, scopes, assignments, and control flow.</p></>
                 )}
               </div>
+            ) : (
+              <OutputPanel output={result?.semanticsOutput} label="Semantics Output" />
+            )}
           </article>
         </section>
       </main>

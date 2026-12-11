@@ -87,8 +87,8 @@
 .parser-result-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; column-gap: 16px; padding-inline: 18px; border-bottom: 1px solid #efe0c4; }
 .parser-result-tabs { display: flex; min-width: 0; grid-column: 1; grid-row: 1; gap: 22px; overflow-x: auto; padding-top: 12px; }
 .parser-result-tabs button { white-space: nowrap; }
-.parser-result-tabs button, .diagnostic-view-label { padding: 0 0 10px; border-bottom: 4px solid transparent; color: #6a5a4a; font-size: 15px; font-weight: 700; }
-.parser-result-tabs button[aria-selected='true'], .diagnostic-view-label { color: #800000; border-color: #ffc20e; }
+.parser-result-tabs button { padding: 0 0 10px; border-bottom: 4px solid transparent; color: #6a5a4a; font-size: 15px; font-weight: 700; }
+.parser-result-tabs button[aria-selected='true'] { color: #800000; border-color: #ffc20e; }
 @container (max-width: 800px) {
   .parser-result-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
   .diagnostic-toggle { grid-column: 2; }
@@ -110,6 +110,12 @@
 .grammar-result ol { margin: 0; padding-left: 28px; }
 .grammar-result li { padding: 8px 4px; border-bottom: 1px solid #efe0c4; color: #800000; }
 .grammar-result code { color: #2b1010; font: 400 12px/1.7 'JetBrains Mono', monospace; overflow-wrap: anywhere; }
+.analysis-output { min-height: 350px; max-height: 430px; overflow: auto; padding: 18px; }
+.analysis-output pre { margin: 14px 0 0; padding: 14px; border: 1px solid #e9d3a8; border-radius: 8px; background: #fff; color: #2b1010; font: 400 12px/1.65 'JetBrains Mono', monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.output-status { display: inline-block; padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; text-transform: capitalize; }
+.output-passed { background: #e4f3e8; color: #1f5e3a; }
+.output-failed { background: #fff0f0; color: #a00020; }
+.output-blocked { background: #f6ead2; color: #6a5a4a; }
 .check-status { float: right; color: #2e7d4f; font: 700 12px 'Space Grotesk', sans-serif; }
 .semantic-pass { width: 42px; height: 42px; color: #2e7d4f; }
 .semantic-pass svg { width: 100%; height: 100%; }
