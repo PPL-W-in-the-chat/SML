@@ -135,78 +135,82 @@ def analyze(request: AnalyzeRequest) -> dict[str, list[dict]]:
     }
 
 
+def error_diagnostic(error: AnalysisError, lines: list[str]) -> dict[str, object]:
+    column = error.column
+    end_column = column + 1
+    source_line = lines[error.line - 1] if 1 <= error.line <= len(lines) else ""
+    found_token = re.search(r"found '([^']+)'", error.message)
+    candidates = [found_token.group(1)] if found_token else []
+    if not candidates:
+        quoted = re.findall(r"'([^']+)'", error.message)
+        candidates.extend(quoted)
+        operator = re.search(r"operator (==|!=|<=|>=|&&|\|\||[+\-*/%^<>!])", error.message)
+        if operator:
+            candidates.insert(0, operator.group(1))
+    if error.phase == "Syntax":
+        if found_token and found_token.group(1) == "<end of input>":
+            column = len(source_line) + 1
+            end_column = column
+        elif column > 0 and column <= len(source_line):
+            end_column = column + 1
+            if found_token and source_line[column - 1:column - 1 + len(found_token.group(1))] == found_token.group(1):
+                end_column = column + len(found_token.group(1))
+    else:
+        located = False
+        for candidate in candidates:
+            found = source_line.find(candidate)
+            if found >= 0:
+                column = found + 1
+                end_column = column + len(candidate)
+                located = True
+                break
+        if not located:
+            if "residual unit scale" in error.message or "unit scale calculation failed" in error.message:
+                operators = list(re.finditer(r"(?<![=<>!])(?:\+|-|\*|/|%|\^)(?![=])", source_line))
+                if operators:
+                    column = operators[-1].start() + 1
+                    end_column = column + 1
+            elif "condition" in error.message:
+                opening = source_line.find("(")
+                if opening >= 0:
+                    column = opening + 2
+                    while column <= len(source_line) and source_line[column - 1].isspace():
+                        column += 1
+                    end_column = column + 1
+            elif "assign" in error.message:
+                assignment = source_line.find("=")
+                if assignment >= 0:
+                    column = assignment + 2
+                    while column <= len(source_line) and source_line[column - 1].isspace():
+                        column += 1
+                    end_column = column + 1
+    cause, suggestion = explain_error(error.phase, error.message)
+    return {
+        "phase": error.phase,
+        "line": error.line,
+        "column": column,
+        "endColumn": end_column,
+        "message": error.message,
+        "cause": cause,
+        "suggestion": suggestion,
+        "sourceLine": source_line,
+    }
+
+
 @app.post("/api/parse")
 def parse(request: ParseRequest) -> dict[str, object]:
     try:
         result = analyze_source(request.source)
     except AnalysisError as error:
-        column = error.column
-        end_column = column + 1
         lines = request.source.splitlines()
-        source_line = lines[error.line - 1] if 1 <= error.line <= len(lines) else ""
-        found_token = re.search(r"found '([^']+)'", error.message)
-        candidates = [found_token.group(1)] if found_token else []
-        if not candidates:
-            quoted = re.findall(r"'([^']+)'", error.message)
-            candidates.extend(quoted)
-            operator = re.search(r"operator (==|!=|<=|>=|&&|\|\||[+\-*/%^<>!])", error.message)
-            if operator:
-                candidates.insert(0, operator.group(1))
-        if error.phase == "Syntax":
-            if found_token and found_token.group(1) == "<end of input>":
-                column = len(source_line) + 1
-                end_column = column
-            elif column > 0 and column <= len(source_line):
-                end_column = column + 1
-                if found_token and source_line[column - 1:column - 1 + len(found_token.group(1))] == found_token.group(1):
-                    end_column = column + len(found_token.group(1))
-        else:
-            located = False
-            for candidate in candidates:
-                found = source_line.find(candidate)
-                if found >= 0:
-                    column = found + 1
-                    end_column = column + len(candidate)
-                    located = True
-                    break
-            if not located:
-                if "residual unit scale" in error.message or "unit scale calculation failed" in error.message:
-                    operators = list(re.finditer(r"(?<![=<>!])(?:\+|-|\*|/|%|\^)(?![=])", source_line))
-                    if operators:
-                        column = operators[-1].start() + 1
-                        end_column = column + 1
-                elif "condition" in error.message:
-                    opening = source_line.find("(")
-                    if opening >= 0:
-                        column = opening + 2
-                        while column <= len(source_line) and source_line[column - 1].isspace():
-                            column += 1
-                        end_column = column + 1
-                elif "assign" in error.message:
-                    assignment = source_line.find("=")
-                    if assignment >= 0:
-                        column = assignment + 2
-                        while column <= len(source_line) and source_line[column - 1].isspace():
-                            column += 1
-                        end_column = column + 1
-        cause, suggestion = explain_error(error.phase, error.message)
-        if error.semantics_output and isinstance(error.semantics_output.get("error"), dict):
-            semantic_error = error.semantics_output["error"]
-            semantic_error["column"] = column
-            semantic_error["endColumn"] = end_column
-            semantic_error["cause"] = cause
+        errors = [error_diagnostic(item, lines) for item in error.errors or [error]]
+        if error.phase == "Semantic" and error.semantics_output is not None:
+            error.semantics_output["error"] = errors[0]
+            error.semantics_output["errors"] = errors
         return {
             "success": False,
-            "error": {
-                "phase": error.phase,
-                "line": error.line,
-                "column": column,
-                "endColumn": end_column,
-                "message": error.message,
-                "cause": cause,
-                "suggestion": suggestion,
-                "sourceLine": source_line,
-            },
+            "error": errors[0],
+            "errors": errors,
             "grammars": error.grammars,
             "parserOutput": error.parser_output or {
                 "status": "blocked",
@@ -220,6 +224,7 @@ def parse(request: ParseRequest) -> dict[str, object]:
     return {
         "success": True,
         "error": None,
+        "errors": [],
         "grammars": result.grammars,
         "parserOutput": result.parser_output,
         "semanticsOutput": result.semantics_output,

@@ -36,6 +36,7 @@ class AnalyzerApiContractTests(unittest.TestCase):
         json.dumps(result)
         self.assertTrue(result["success"])
         self.assertIsNone(result["error"])
+        self.assertEqual(result["errors"], [])
         self.assertIn("DeclarationStatement ::= Declaration ';'", result["grammars"])
         self.assertEqual(result["parserOutput"]["status"], "passed")
         self.assertEqual(result["parserOutput"]["tree"]["children"][0]["kind"], "function")
@@ -43,9 +44,14 @@ class AnalyzerApiContractTests(unittest.TestCase):
         self.assertEqual(result["semanticsOutput"]["symbols"][0]["name"], "count")
         self.assertEqual(result["semanticsOutput"]["functions"][0]["name"], "speed")
 
-    def test_parser_reports_first_syntax_error(self) -> None:
+    def test_parser_reports_multiple_syntax_errors_and_preserves_first_error(self) -> None:
         result = parse(ParseRequest(source="let count = 5;\nlet = 6;\nlet = 7;"))
         self.assertFalse(result["success"])
+        json.dumps(result)
+        self.assertEqual([error["line"] for error in result["errors"]], [2, 3])
+        self.assertEqual(result["errors"][1]["column"], 5)
+        self.assertEqual(result["errors"][1]["sourceLine"], "let = 7;")
+        self.assertEqual(result["error"], result["errors"][0])
         self.assertEqual(result["error"]["phase"], "Syntax")
         self.assertEqual(result["error"]["line"], 2)
         self.assertEqual(result["error"]["column"], 5)
@@ -60,6 +66,7 @@ class AnalyzerApiContractTests(unittest.TestCase):
         result = parse(ParseRequest(source="print(notDeclared);"))
         self.assertFalse(result["success"])
         self.assertEqual(result["error"]["phase"], "Semantic")
+        self.assertEqual(result["errors"], [result["error"]])
         self.assertEqual(result["error"]["line"], 1)
         self.assertEqual(result["error"]["column"], 7)
         self.assertEqual(result["error"]["message"], "undeclared variable 'notDeclared'")
@@ -77,9 +84,41 @@ class AnalyzerApiContractTests(unittest.TestCase):
         self.assertEqual(result["semanticsOutput"]["error"]["column"], 18)
         self.assertEqual(result["parserOutput"]["status"], "passed")
 
+    def test_multiple_semantic_errors_include_locations_and_semantics_output(self) -> None:
+        result = parse(ParseRequest(source=(
+            "let invalid = 5m + 2s;\n"
+            "print(missingName);\n"
+            'let count: int = "many";\n'
+            "const limit: int = 10;\n"
+            "limit = 20;\n"
+            "break;"
+        )))
+        json.dumps(result)
+        self.assertFalse(result["success"])
+        self.assertEqual(result["parserOutput"]["status"], "passed")
+        self.assertEqual(result["semanticsOutput"]["status"], "failed")
+        self.assertEqual([error["line"] for error in result["errors"]], [1, 2, 3, 5, 6])
+        self.assertTrue(all(error["phase"] == "Semantic" for error in result["errors"]))
+        self.assertEqual(result["error"], result["errors"][0])
+        self.assertEqual(result["semanticsOutput"]["errors"], result["errors"])
+        self.assertEqual(result["semanticsOutput"]["error"], result["error"])
+        for error in result["errors"]:
+            self.assertGreaterEqual(error["column"], 1)
+            self.assertGreater(error["endColumn"], error["column"])
+            self.assertTrue(error["cause"])
+            self.assertTrue(error["suggestion"])
+            self.assertTrue(error["sourceLine"])
+
+    def test_syntax_errors_still_block_semantic_analysis(self) -> None:
+        result = parse(ParseRequest(source="let value = ;\nprint(missing);\nbreak;"))
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(result["errors"][0]["phase"], "Syntax")
+        self.assertEqual(result["semanticsOutput"]["status"], "blocked")
+
     def test_lexical_error_blocks_parser_and_semantics_outputs(self) -> None:
         result = parse(ParseRequest(source="let value = @;"))
         self.assertEqual(result["error"]["phase"], "Syntax")
+        self.assertEqual(result["errors"], [result["error"]])
         self.assertEqual(result["error"]["column"], 13)
         self.assertEqual(result["parserOutput"]["status"], "blocked")
         self.assertEqual(result["semanticsOutput"]["status"], "blocked")

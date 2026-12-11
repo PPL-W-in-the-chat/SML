@@ -34,6 +34,30 @@ for lockfile-aware dependency installation.
 Vite proxies requests under `/api` to `http://127.0.0.1:8000`. Set
 `SML_API_URL` before starting Vite if the API uses a different address.
 
+## Parser diagnostics
+
+The parser collects syntax errors by recovering at statement and block
+boundaries. Diagnostics include locations and suggestions; the partial parse
+tree retains successfully parsed statements. Semantic analysis stays blocked
+when syntax errors are present.
+
+With valid syntax, semantic analysis collects errors across statements,
+conditions, branches, and functions. Failed declarations are marked invalid
+so checks that depend on their types do not produce repeated diagnostics.
+An invalid function signature prevents analysis of that function's body and
+dependent calls; other functions are still checked. Diagnostics are reported
+in source order. The semantics output includes an `errors` array and retains
+`error` as its first entry on failure.
+
+`POST /api/parse` returns an `errors` array (empty on success). The existing
+`error` field contains the first diagnostic for compatibility. The parser UI
+and analyzer CLI report all collected syntax and semantic errors. Lexical
+failures in the parser's scanner still stop at the first error. Within a
+single expression, analysis stops at its first error.
+
+Recovery is best effort: malformed nesting can hide later errors or produce
+follow-on diagnostics. Correct the earlier errors and analyze again.
+
 ## Checks
 
 ```powershell

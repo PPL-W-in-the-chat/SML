@@ -35,9 +35,14 @@ class AnalysisError(Exception):
         self.grammars: list[str] = []
         self.parser_output: Optional[dict[str, object]] = None
         self.semantics_output: Optional[dict[str, object]] = None
+        self.errors: list[AnalysisError] = []
 
     def __str__(self) -> str:
         return f"{self.phase} error at line {self.line}, column {self.column}: {self.message}"
+
+
+class _DependentError(Exception):
+    """Skip a check whose input already has a reported semantic error."""
 
 
 @dataclass(frozen=True)
@@ -172,6 +177,7 @@ class Parser:
         self.pos = 0
         self.productions: list[str] = []
         self.program = Node("program", 1)
+        self.errors: list[AnalysisError] = []
 
     @property
     def token(self) -> Token:
@@ -209,11 +215,66 @@ class Parser:
         self.productions.append("Program ::= { FunctionDeclaration | Statement }")
         self.program = Node("program", 1)
         while self.token.kind != "EOF":
-            if self.at("fn"):
-                self.program.children.append(self.function())
-            else:
-                self.program.children.append(self.statement())
+            start = self.pos
+            try:
+                if self.at("fn"):
+                    self.program.children.append(self.function())
+                else:
+                    self.program.children.append(self.statement())
+            except AnalysisError as error:
+                self.errors.append(error)
+                self.synchronize(start, in_block=False)
+        if self.errors:
+            self.errors[0].errors = self.errors
+            raise self.errors[0]
         return self.program
+
+    def synchronize(self, start: int, *, in_block: bool) -> None:
+        # Track braces already consumed so a discarded body stays in its scope.
+        depth = 0
+        parentheses = 0
+        for_header = self.tokens[start].text == "for"
+        for token in self.tokens[start:self.pos]:
+            if token.text == "{":
+                depth += 1
+            elif token.text == "}":
+                depth = max(0, depth - 1)
+            elif token.text == "(":
+                parentheses += 1
+            elif token.text == ")":
+                parentheses = max(0, parentheses - 1)
+        starters = {"let", "const", "fn", "print", "assert", "if", "while", "for", "break", "continue", "return", "++", "--"}
+        while self.token.kind != "EOF":
+            text = self.token.text
+            if depth == 0:
+                if text == "}":
+                    if not in_block:
+                        self.pos += 1
+                    return
+                # A for header contains semicolons that do not end statements.
+                inside_header = for_header and parentheses > 0
+                if text == ";" and not inside_header:
+                    self.pos += 1
+                    return
+                assignment = self.token.kind == "IDENT" and self.tokens[self.pos + 1].text in {
+                    "=", "+=", "-=", "*=", "/=", "++", "--",
+                }
+                # Preserve the next statement, but never retry the failed start.
+                if self.pos > start and not inside_header and (text in starters or assignment):
+                    return
+            if text == "{":
+                depth += 1
+            elif text == "}":
+                depth -= 1
+                self.pos += 1
+                if depth == 0:
+                    return
+                continue
+            elif text == "(":
+                parentheses += 1
+            elif text == ")":
+                parentheses = max(0, parentheses - 1)
+            self.pos += 1
 
     def annotation(self) -> dict[str, object]:
         token = self.token
@@ -295,14 +356,19 @@ class Parser:
 
     def block(self) -> Node:
         self.productions.append("Block ::= '{' { Statement } '}'")
-        start = self.take("{")
+        opening = self.take("{")
         statements = []
         while not self.at("}") and self.token.kind != "EOF":
-            if self.at("fn"):
-                self.fail("function declarations are only allowed at the top level")
-            statements.append(self.statement())
+            start = self.pos
+            try:
+                if self.at("fn"):
+                    self.fail("function declarations are only allowed at the top level")
+                statements.append(self.statement())
+            except AnalysisError as error:
+                self.errors.append(error)
+                self.synchronize(start, in_block=True)
         self.take("}")
-        return Node("block", start.line, children=statements)
+        return Node("block", opening.line, children=statements)
 
     def statement(self) -> Node:
         token = self.token
@@ -656,6 +722,7 @@ class Binding:
     constraint: Optional[Constraint]
     info: Optional[TypeInfo]
     initialized: bool
+    invalid: bool = False
 
 
 @dataclass
@@ -716,6 +783,8 @@ class SemanticAnalyzer:
         self.return_constraint: Optional[Constraint] = None
         self.loop_depth = 0
         self.in_function = False
+        self.errors: list[AnalysisError] = []
+        self.invalid_functions: set[str] = set()
 
     def fail(self, node: Node, message: str) -> None:
         raise AnalysisError("Semantic", node.line, message)
@@ -756,9 +825,13 @@ class SemanticAnalyzer:
         self._collect_functions()
         for node in self.program.children:
             if node.kind != "function":
-                self.statement(node, self.global_scope)
+                self.check_statement(node, self.global_scope)
         for node in self.function_nodes:
             self._function(node)
+        if self.errors:
+            self.errors.sort(key=lambda error: (error.line, error.column))
+            self.errors[0].errors = self.errors
+            raise self.errors[0]
         return self.output()
 
     def output(self) -> dict[str, object]:
@@ -768,6 +841,7 @@ class SemanticAnalyzer:
                 "kind": "variable" if binding.mutable else "constant",
                 "type": self.describe(binding.info) if binding.info else self.describe_constraint(binding.constraint),
                 "initialized": binding.initialized,
+                "invalid": binding.invalid,
                 "line": binding.line,
             }
             for binding in self.global_scope.values.values()
@@ -800,31 +874,36 @@ class SemanticAnalyzer:
         for node in self.program.children:
             if node.kind != "function":
                 continue
-            name = str(node.extra["name"])
-            if name in self.functions or name in self.global_scope.values:
-                self.fail(node, f"duplicate top-level declaration {name!r}")
-            if name in self.units:
-                self.fail(node, f"registered unit symbol {name!r} cannot be declared as a function")
-            params = []
-            seen = set()
-            for param_name, annotation, line in node.extra["params"]:  # type: ignore[union-attr]
-                if param_name in seen:
-                    raise AnalysisError("Semantic", line, f"duplicate parameter {param_name!r}")
-                seen.add(param_name)
-                param_node = Node("annotation", line)
-                params.append((param_name, self.constraint(annotation, param_node), line))
-            result = self.constraint(node.extra["result"], node)  # type: ignore[arg-type]
-            self.functions[name] = FunctionInfo(name, node.line, params, result)
-            self.function_nodes.append(node)
+            try:
+                self._collect_function(node)
+            except AnalysisError as error:
+                self.errors.append(error)
+                self.invalid_functions.add(str(node.extra["name"]))
+
+    def _collect_function(self, node: Node) -> None:
+        name = str(node.extra["name"])
+        if name in self.functions or name in self.global_scope.values:
+            self.fail(node, f"duplicate top-level declaration {name!r}")
+        if name in self.units:
+            self.fail(node, f"registered unit symbol {name!r} cannot be declared as a function")
+        params = []
+        seen = set()
+        for param_name, annotation, line in node.extra["params"]:  # type: ignore[union-attr]
+            if param_name in seen:
+                raise AnalysisError("Semantic", line, f"duplicate parameter {param_name!r}")
+            if param_name in self.units:
+                raise AnalysisError("Semantic", line, f"registered unit symbol {param_name!r} cannot be declared as a value")
+            seen.add(param_name)
+            param_node = Node("annotation", line)
+            params.append((param_name, self.constraint(annotation, param_node), line))
+        result = self.constraint(node.extra["result"], node)  # type: ignore[arg-type]
+        self.functions[name] = FunctionInfo(name, node.line, params, result)
+        self.function_nodes.append(node)
 
     def _function(self, node: Node) -> None:
         signature = self.functions[str(node.extra["name"])]
         scope = Scope(self.global_scope)
         for name, constraint, line in signature.params:
-            if name in self.units:
-                self.fail(node, f"registered unit symbol {name!r} cannot be declared as a value")
-            if name in scope.values:
-                self.fail(node, f"duplicate parameter {name!r}")
             info = self._info_from_constraint(constraint)
             scope.values[name] = Binding(name, True, line, constraint, info, True)
         old_return = self.return_constraint
@@ -833,10 +912,14 @@ class SemanticAnalyzer:
         self.return_constraint = signature.result
         self.loop_depth = 0
         self.in_function = True
-        self.block(node.children[0], scope, new_scope=False)
-        self.return_constraint = old_return
-        self.loop_depth = old_loop
-        self.in_function = old_in_function
+        globals_before = self._snapshot(self.global_scope)
+        try:
+            self.block(node.children[0], scope, new_scope=False)
+        finally:
+            self._restore(globals_before)
+            self.return_constraint = old_return
+            self.loop_depth = old_loop
+            self.in_function = old_in_function
 
     def _info_from_constraint(self, constraint: Optional[Constraint]) -> Optional[TypeInfo]:
         if constraint is None:
@@ -884,11 +967,12 @@ class SemanticAnalyzer:
             self.fail(node, f"redeclaration of {name!r} in the same scope")
         if scope is self.global_scope and name in self.functions:
             self.fail(node, f"name {name!r} is already declared as a function")
-        constraint = self.constraint(node.extra["annotation"], node)  # type: ignore[arg-type]
         mutable = bool(node.extra["mutable"])
         initializer = node.extra["initializer"]
-        binding = Binding(name, mutable, node.line, constraint, None, False)
+        binding = Binding(name, mutable, node.line, None, None, False)
         scope.values[name] = binding
+        constraint = self.constraint(node.extra["annotation"], node)  # type: ignore[arg-type]
+        binding.constraint = constraint
         if initializer is None:
             if constraint is not None:
                 if constraint.kind == "primitive":
@@ -941,6 +1025,8 @@ class SemanticAnalyzer:
             if name in self.functions:
                 self.fail(node, f"function {name!r} cannot be used as a value")
             self.fail(node, f"undeclared variable {name!r}")
+        if binding.invalid:
+            raise _DependentError
         if not binding.initialized or binding.info is None:
             self.fail(node, f"variable {name!r} is used before it has a value")
         return binding
@@ -991,6 +1077,8 @@ class SemanticAnalyzer:
         name = str(node.value)
         function = self.functions.get(name)
         if function is None:
+            if name in self.invalid_functions:
+                raise _DependentError
             self.fail(node, f"undeclared function {name!r}")
         if len(node.children) != len(function.params):
             self.fail(node, f"function {name!r} expects {len(function.params)} argument(s), got {len(node.children)}")
@@ -1113,6 +1201,29 @@ class SemanticAnalyzer:
             self.fail(node, "++ and -- require a dimensionless numeric operand")
         return binding.info
 
+    def check_statement(self, node: Node, scope: Scope) -> None:
+        name = str(node.extra["name"]) if node.kind == "declare" else None
+        previous = scope.values.get(name) if name is not None else None
+        try:
+            self.statement(node, scope)
+        except (AnalysisError, _DependentError) as error:
+            if isinstance(error, AnalysisError):
+                self.errors.append(error)
+            if name is not None:
+                binding = scope.values.get(name)
+                if binding is not None and binding is not previous:
+                    binding.invalid = True
+
+    def check_condition(self, node: Node, scope: Scope, context: str) -> None:
+        try:
+            info = self.expression(node, scope)
+            if info.kind != "bool":
+                self.fail(node, f"{context} condition must be bool, found {self.describe(info)}")
+        except AnalysisError as error:
+            self.errors.append(error)
+        except _DependentError:
+            pass
+
     def statement(self, node: Node, scope: Scope) -> None:
         kind = node.kind
         if kind == "declare":
@@ -1121,8 +1232,8 @@ class SemanticAnalyzer:
         if kind == "assignment":
             self._assignment(node, scope)
             return
-        if kind == "update_statement":
-            self.expression(node.children[0], scope)
+        if kind in ("update_statement", "prefix_update", "postfix_update"):
+            self.expression(node.children[0] if kind == "update_statement" else node, scope)
             return
         if kind == "print":
             for child in node.children:
@@ -1143,9 +1254,7 @@ class SemanticAnalyzer:
             for branch in node.children:
                 self._restore(base)
                 if branch.kind == "branch":
-                    condition = self.expression(branch.children[0], scope)
-                    if condition.kind != "bool":
-                        self.fail(branch, f"if condition must be bool, found {self.describe(condition)}")
+                    self.check_condition(branch.children[0], scope, "if")
                     self.block(branch.children[1], scope)
                 else:
                     has_else = True
@@ -1153,30 +1262,31 @@ class SemanticAnalyzer:
                 paths.append(self._snapshot(scope))
             if not has_else:
                 paths.append(base)
+            self._restore(base)
             self._merge_paths(paths, base, node)
             return
         if kind == "while":
-            condition = self.expression(node.children[0], scope)
-            if condition.kind != "bool":
-                self.fail(node, f"while condition must be bool, found {self.describe(condition)}")
+            self.check_condition(node.children[0], scope, "while")
             before_body = self._snapshot(scope)
             self.loop_depth += 1
-            self.block(node.children[1], scope)
-            self.loop_depth -= 1
-            self._restore(before_body)
+            try:
+                self.block(node.children[1], scope)
+            finally:
+                self.loop_depth -= 1
+                self._restore(before_body)
             return
         if kind == "for":
             loop_scope = Scope(scope)
-            self._declare(node.children[0], loop_scope)
-            condition = self.expression(node.children[1], loop_scope)
-            if condition.kind != "bool":
-                self.fail(node, f"for condition must be bool, found {self.describe(condition)}")
+            self.check_statement(node.children[0], loop_scope)
+            self.check_condition(node.children[1], loop_scope, "for")
             before_body = self._snapshot(loop_scope)
             self.loop_depth += 1
-            self.block(node.children[3], loop_scope)
-            self._assignment(node.children[2], loop_scope) if node.children[2].kind == "assignment" else self.expression(node.children[2], loop_scope)
-            self.loop_depth -= 1
-            self._restore(before_body)
+            try:
+                self.block(node.children[3], loop_scope)
+                self.check_statement(node.children[2], loop_scope)
+            finally:
+                self.loop_depth -= 1
+                self._restore(before_body)
             return
         if kind in ("break", "continue"):
             if self.loop_depth == 0:
@@ -1199,35 +1309,42 @@ class SemanticAnalyzer:
     def block(self, node: Node, parent: Scope, new_scope: bool = True) -> None:
         scope = Scope(parent) if new_scope else parent
         for statement in node.children:
-            self.statement(statement, scope)
+            self.check_statement(statement, scope)
 
-    def _snapshot(self, scope: Scope) -> list[tuple[Binding, Optional[TypeInfo], bool]]:
+    def _snapshot(self, scope: Scope) -> list[tuple[Binding, Optional[TypeInfo], bool, bool]]:
         snapshot = []
         current: Optional[Scope] = scope
         while current is not None:
-            snapshot.extend((binding, binding.info, binding.initialized) for binding in current.values.values())
+            snapshot.extend((binding, binding.info, binding.initialized, binding.invalid) for binding in current.values.values())
             current = current.parent
         return snapshot
 
-    def _restore(self, snapshot: list[tuple[Binding, Optional[TypeInfo], bool]]) -> None:
-        for binding, info, initialized in snapshot:
+    def _restore(self, snapshot: list[tuple[Binding, Optional[TypeInfo], bool, bool]]) -> None:
+        for binding, info, initialized, invalid in snapshot:
             binding.info = info
             binding.initialized = initialized
+            binding.invalid = invalid
 
     def _merge_paths(
         self,
-        paths: list[list[tuple[Binding, Optional[TypeInfo], bool]]],
-        baseline: list[tuple[Binding, Optional[TypeInfo], bool]],
+        paths: list[list[tuple[Binding, Optional[TypeInfo], bool, bool]]],
+        baseline: list[tuple[Binding, Optional[TypeInfo], bool, bool]],
         node: Node,
     ) -> None:
         if not paths:
             return
-        for index, (binding, base_info, base_initialized) in enumerate(baseline):
+        for index, (binding, base_info, base_initialized, _base_invalid) in enumerate(baseline):
             states = [path[index][1:] for path in paths]
-            if all(initialized and info is not None for info, initialized in states):
-                infos = [info for info, _ in states]
+            if any(invalid for _, _, invalid in states):
+                binding.invalid = True
+                continue
+            binding.invalid = False
+            if all(initialized and info is not None for info, initialized, _ in states):
+                infos = [info for info, _, _ in states]
                 if any(info != infos[0] for info in infos[1:]):
-                    self.fail(node, f"branches assign incompatible types or unit representations to {binding.name!r}")
+                    self.errors.append(AnalysisError("Semantic", node.line, f"branches assign incompatible types or unit representations to {binding.name!r}"))
+                    binding.invalid = True
+                    continue
                 binding.info = infos[0]
                 binding.initialized = True
             else:
@@ -1242,15 +1359,18 @@ class SemanticAnalyzer:
         if not binding.mutable:
             self.fail(node, f"cannot assign to constant {name!r}")
         op = str(node.value)
+        if binding.invalid and op != "=":
+            raise _DependentError
         rhs = node.children[0]
         if rhs.kind == "input":
             if op != "=":
                 self.fail(node, "input() may only be used with the '=' assignment operator")
             binding.info = self._input_target(binding.constraint, binding, node)
             binding.initialized = True
+            binding.invalid = False
             return
         source = self.expression(rhs, scope)
-        if not binding.initialized or binding.info is None:
+        if binding.invalid or not binding.initialized or binding.info is None:
             if op != "=":
                 self.fail(node, f"compound assignment requires {name!r} to be initialized")
             self._check_constraint(source, binding.constraint, node, "assignment")
@@ -1258,6 +1378,7 @@ class SemanticAnalyzer:
                 source = TypeInfo("float")
             binding.info = source
             binding.initialized = True
+            binding.invalid = False
             return
         if op == "=":
             self._compatible_assignment(source, binding.info, node)
@@ -1349,6 +1470,10 @@ def analyze_source(source: str) -> AnalysisResult:
                     "line": error.line,
                     "column": error.column,
                 },
+                "errors": [
+                    {"message": item.message, "line": item.line, "column": item.column}
+                    for item in error.errors or [error]
+                ],
             }
         )
         raise
@@ -1367,7 +1492,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         source = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read()
         analyze_source(source)
     except AnalysisError as error:
-        print(error, file=sys.stderr)
+        for diagnostic in error.errors or [error]:
+            print(diagnostic, file=sys.stderr)
         return 1
     except OSError as error:
         print(f"I/O error: {error}", file=sys.stderr)
