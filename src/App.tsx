@@ -274,7 +274,7 @@ function ParserScreen({
               )}
             </div>
             {parserView === "diagnostics" ? (
-              <div className="parser-result" role="status" aria-live="polite">
+              <div key={`${singleError}-${selectedIndex}`} className="parser-result" role="status" aria-live="polite">
                 {busy ? <h3>Analyzing source…</h3> : requestError ? (
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
                 ) : result?.success ? (
@@ -409,7 +409,7 @@ function SemanticsScreen({
                 </>
               )}
             </div>
-              <div className="parser-result" role="status" aria-live="polite">
+              <div key={`${singleError}-${selectedIndex}`} className="parser-result" role="status" aria-live="polite">
                 {busy ? <h3>Checking static semantics…</h3> : requestError ? (
                   <><h3>Analyzer unavailable</h3><p>{requestError}</p><p>Try analyzing again.</p></>
                 ) : result?.success ? (
